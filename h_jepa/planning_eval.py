@@ -249,6 +249,9 @@ def apply_predictor_context(cfg: DictConfig, model) -> dict[int, int]:
 
 def build_solver(cfg: DictConfig, model):
     if _is_hierarchical_solver(cfg):
+        if cfg.get("stride") is not None:  # multi-stride upper level (adaptive_stride/stride_solver.py)
+            from adaptive_stride.stride_solver import build_multi_stride_solver
+            return build_multi_stride_solver(cfg, model)
         return build_hierarchical_solver(cfg, model)
     return hydra.utils.instantiate(cfg.solver, model=model)
 
@@ -394,8 +397,14 @@ def _run_chunked_eval(
         s: chunk_dir / f"tasks_{s:03d}-{min(s + chunk_size, n):03d}.json" for s in range(0, n, chunk_size)
     }
 
+    # Optional sharding (eval.shard: [index, count]): this process only runs every count-th chunk.
+    # Chunks are independent by construction (see above), so shards give the same per-task results
+    # as one process; metrics.yaml is written by whichever run finds every chunk present.
+    shard = cfg.eval.get("shard")
     policy, gens = None, []
-    for start, path in chunk_paths.items():
+    for i, (start, path) in enumerate(chunk_paths.items()):
+        if shard is not None and i % int(shard[1]) != int(shard[0]):
+            continue
         if path.exists():
             continue
         end = min(start + chunk_size, n)
@@ -437,6 +446,10 @@ def _run_chunked_eval(
         os.replace(tmp, path)  # atomic: a preemption never leaves a partial chunk file
         print(f"tasks {start}-{end}: success_rate {metrics['success_rate']:.1f}")
 
+    missing = [p.name for p in chunk_paths.values() if not p.exists()]
+    if missing:
+        print(f"shard done; {len(missing)} chunks still missing, metrics.yaml not written yet")
+        return None
     chunks = [json.loads(p.read_text()) for p in chunk_paths.values()]
     successes = np.concatenate([np.asarray(c["episode_successes"], dtype=bool) for c in chunks])
     steps = np.concatenate([np.asarray(c["steps_to_success"], dtype=np.float64) for c in chunks])
