@@ -92,8 +92,28 @@ environment), and train Experiment 1 predictors or use the checkpoint's own head
   thin, recent precedent for dynamics; an earlier variable-length predictor of ours on Cube
   (le-stride-wm) did not get planning to work.
 
+## Open question: the agreement thresholds
+
+A stride fails when its plan lands further from its half-stride plan than a threshold: the 0.7 quantile of
+the disagreements logged in a recording run, per model, level and stride. To decide as more environments
+are added:
+
+- **Does a fixed threshold transfer?** On the three 2-level FourRoom seeds, the 0.7 quantile over the full
+  50-task agreement runs is 0.47, 0.48, 0.47 for stride 4 and 0.76, 0.67, 0.74 for stride 8; the largest
+  disagreements are about 2, roughly the distance between two unrelated latent states. So the measure
+  seems to sit on a common scale across models. Whether the same numbers hold on Cube is unknown; the
+  first Cube recording run will show it. If they do, per-environment calibration can go.
+- **Calibration was noisier than the models.** The thresholds actually used came from 10 tasks per seed:
+  0.36, 0.62, 0.67 for stride 4 and 0.66, 0.74, 0.74 for stride 8. Record on more tasks, or pool seeds.
+- **Is the threshold meaningful?** The 0.7 was fixed in advance and never tuned against outcomes. It is
+  reproducible; it has not been shown that strides failing it would have planned worse.
+- **Relative disagreement** (divide by how far the plan moves from the current state, for a unitless
+  threshold) is an option if the raw scale does not transfer. It cannot be scored from the current logs,
+  which do not record plan movement.
+
 ## Log
 
+- 2026-12-12 (later): open question on the agreement thresholds recorded above.
 - 2026-12-12: agreement mode plans a shorter stride only when the longer ones disagree (`stride.lazy`, same
   choice). Agreed order for Cube: after the stage 1 gate, train Cube 2 and 3 levels and evaluate both the
   original planner and the agreement planner on the published task (parity; the task only leaves room for
