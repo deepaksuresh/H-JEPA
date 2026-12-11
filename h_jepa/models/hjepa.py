@@ -143,11 +143,36 @@ class HJEPA(nn.Module):
 		jepa = self.jepas[level - 1]
 		return int(getattr(jepa, "temporal_stride", 1)), int(getattr(jepa, "temporal_window_size", 1))
 
+	def _stride_heads(self, level: int) -> dict:
+		"""This level's stride heads by stride (in steps of the level below);
+		empty for a level without heads."""
+		heads = getattr(self.jepas[level - 1], "stride_heads", {})
+		return {int(stride): head for stride, head in heads.items()}
+
+	def _draw_stride_head_steps(self, level: int, seq_len: int, device) -> dict:
+		"""For each stride head of this level, draw the time steps of the level's
+		uncropped sequence it trains on: target_length states one head stride
+		apart, at a random offset."""
+		level_stride, _ = self._level_geometry(level)
+		head_steps = {}
+		for stride, head in self._stride_heads(level).items():
+			hop = stride // level_stride
+			span = (int(head.target_length) - 1) * hop + 1
+			if seq_len < span:
+				raise ValueError(
+					f"The stride-{stride} head of level {level} needs {span} level-{level} "
+					f"steps, but the clip has only {seq_len}; "
+					f"set data.dataset.level{level}.num_steps to at least {span}."
+				)
+			start = self._draw_crop_start(seq_len, span, device)
+			head_steps[stride] = list(range(start, start + span, hop))
+		return head_steps
+
 	def _draw_crops_and_level1_frames(self, seq_len: int, max_level: int, device):
-		"""Draw every level's crop start up front and return the level-1 frames
-		that any kept step at any level reads (directly or through the windows
-		of the levels in between). Frames outside this set would be cropped away
-		unseen, so the level-1 encoder can skip them."""
+		"""Draw every level's crop start and stride-head steps up front and return
+		the level-1 frames that any kept step at any level reads (directly or
+		through the windows of the levels in between). Frames outside this set
+		would be cropped away unseen, so the level-1 encoder can skip them."""
 		lengths = {1: int(seq_len)}
 		for level in range(2, max_level + 1):
 			stride, window = self._level_geometry(level)
@@ -165,11 +190,17 @@ class HJEPA(nn.Module):
 			crop_starts[level] = start
 			kept[level] = set(range(start, start + int(target_len)))
 
+		head_steps = {}
+		for level in range(2, max_level + 1):
+			head_steps[level] = self._draw_stride_head_steps(level, lengths[level], device)
+			for steps in head_steps[level].values():
+				kept[level].update(steps)
+
 		needed = set(kept[max_level])
 		for level in range(max_level, 1, -1):
 			stride, window = self._level_geometry(level)
 			needed = kept[level - 1] | {t * stride + k for t in needed for k in range(window)}
-		return crop_starts, sorted(needed)
+		return crop_starts, head_steps, sorted(needed)
 
 	def _encode_level1(self, info: dict, key: str, frame_indices) -> None:
 		"""Run the level-1 encoder on the given frames (all of them when dense) and
@@ -236,20 +267,45 @@ class HJEPA(nn.Module):
 				)
 			info[output_key] = value
 
+	def _encode_stride_heads(self, info: dict, level: int, head_steps: dict | None) -> None:
+		"""Store each stride head's training inputs: stride{k}_embed_{level}, its
+		states taken from the level's uncropped sequence at head_steps (drawn here
+		if None), and stride{k}_action_{level}, per hop the k action embeddings of
+		the level below pooled by the head's own action encoder."""
+		heads = self._stride_heads(level)
+		if not heads:
+			return
+
+		embed = info[f"embed_{level}"]
+		if head_steps is None:
+			head_steps = self._draw_stride_head_steps(level, embed.size(1), embed.device)
+		level_stride, _ = self._level_geometry(level)
+		for stride, head in heads.items():
+			steps = torch.as_tensor(head_steps[stride], device=embed.device)
+			info[f"stride{stride}_embed_{level}"] = embed.index_select(1, steps)
+			actions, action_mask = self.jepas[level - 1]._action_windows(
+				info[f"action_{level - 1}"],
+				starts=steps[:-1] * level_stride,
+				state_window_size=1,
+				stride=stride,
+			)
+			info[f"stride{stride}_action_{level}"] = head.embed_actions(actions, action_mask)
+
 	def encode_hierarchical(self, info: dict, sparse_level1_encode: bool = True) -> dict:
 		"""Encode the level-1 sequence ("pixels_level1", "action_level1") through
-		all levels and randomly crop each level's outputs to its target length."""
+		all levels and randomly crop each level's outputs to its target length.
+		The inputs of a level's stride heads are taken before the crop."""
 		level_info = self._collect_level_info(info, 1)
 		self._add_level_target_aliases(level_info, 1)
 		level1_working_keys = set(level_info)
 
 		seq_len = level_info["pixels"].size(1)
 		if sparse_level1_encode:
-			crop_starts, frame_indices = self._draw_crops_and_level1_frames(
+			crop_starts, head_steps, frame_indices = self._draw_crops_and_level1_frames(
 				seq_len, self.num_levels, level_info["pixels"].device
 			)
 		else:
-			crop_starts, frame_indices = {}, range(seq_len)
+			crop_starts, head_steps, frame_indices = {}, {}, range(seq_len)
 		self._encode_level1(level_info, "pixels", frame_indices)
 
 		for level in range(2, self.num_levels + 1):
@@ -268,6 +324,7 @@ class HJEPA(nn.Module):
 				if f"{output_name}_0" in level_out:
 					level_info[f"{output_name}_{level}"] = level_out[f"{output_name}_0"]
 			level_info[f"action_{level}"] = level_out["action_0"]
+			self._encode_stride_heads(level_info, level, head_steps.get(level))
 
 		output = dict(info)
 		output.update(

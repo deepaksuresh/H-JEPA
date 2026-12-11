@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from adaptive_stride.stride_solver import MultiStrideSolver, StrideCost, choose
+from adaptive_stride.stride_solver import MultiStrideSolver, StrideCost, choose, load_stride_heads
 
 
 def plans(offset4=0.0, offset8=0.0, n=3, d=6):
@@ -74,6 +74,22 @@ class LowerLevelCost(unittest.TestCase):
         self.assertEqual(tuple(c.shape), (b, s)); self.assertLess(float(c.abs().max()), 1e-8)
         wrong = cost.get_cost({"goal_step": torch.tensor([4, 8])[:, None].expand(b, s), "goal_embed_0": goal}, actions)
         self.assertGreater(float(wrong[0].min()), 1.0); self.assertLess(float(wrong[1].abs().max()), 1e-8)
+
+
+class ModelHeads(unittest.TestCase):
+    def test_heads_of_the_checkpoint(self):              # heads_dir = "model": the level's own stride heads, no files read
+        class Level(torch.nn.Module):
+            def __init__(self, strides):
+                super().__init__(); self.stride_heads = torch.nn.ModuleDict({str(k): torch.nn.Identity() for k in strides})
+        class Model:
+            levels = {2: Level([4, 8]), 3: torch.nn.Identity()}       # level 3: saved without heads
+            def get_level(self, level): return self.levels[level]
+        m = Model()
+        heads = load_stride_heads(None, m, 2, "model", [2, 4, 8], "cpu", 0)
+        self.assertEqual(sorted(heads), [4, 8]); self.assertIs(heads[8], m.levels[2].stride_heads["8"])
+        self.assertEqual(sorted(load_stride_heads(None, m, 2, "model", [2, 4], "cpu", 0)), [4])
+        with self.assertRaisesRegex(AssertionError, "no level-3 stride heads"):
+            load_stride_heads(None, m, 3, "model", [2, 4, 8], "cpu", 0)
 
 
 if __name__ == "__main__":

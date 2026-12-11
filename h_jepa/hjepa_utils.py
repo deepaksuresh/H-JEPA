@@ -52,6 +52,37 @@ def _pred_component(pred, output, level, component):
     return pred.narrow(dim, pixel_size, pred.size(dim) - pixel_size)
 
 
+def _stride_head_strides(cfg, level):
+    """Strides (in steps of the level below) of the level's stride heads; empty without heads."""
+    level_cfg = cfg[f"level{level}"]
+    strides = [int(stride) for stride in (level_cfg.get("stride_heads") or {}).get("strides") or []]
+    if not strides:
+        return strides
+    if level == 1 or "action_encoder" not in level_cfg:
+        raise ValueError(
+            f"level{level}.stride_heads needs a level that pools the actions of the level below "
+            "with an action encoder."
+        )
+    if int(level_cfg.get("window_size", 1)) != 1 or level_cfg.wm.get("use_proprio", False):
+        raise ValueError(
+            f"level{level}.stride_heads requires window_size=1 and wm.use_proprio=false at level {level}."
+        )
+    level_stride = int(level_cfg.get("stride", 1))
+    if len(set(strides)) != len(strides) or any(
+        stride < level_stride or stride % level_stride for stride in strides
+    ):
+        raise ValueError(
+            f"level{level}.stride_heads.strides must be distinct multiples of the level's stride "
+            f"({level_stride}), so that a head's states lie on the level's time steps; got {strides}."
+        )
+    return strides
+
+
+def _teacher_forcing_pred(model, emb, act_emb, history_size):
+    """Predict every next state of the history from the true states up to it."""
+    return model.predict(emb[:, :history_size], act_emb[:, :history_size])
+
+
 def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
     """Encode HJEPA inputs, predict next states, and compute per-level losses."""
     normalize_batch(batch)
@@ -75,11 +106,11 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             pred_emb = pred_passes.mean(dim=0)[:, 1:]
             tgt_emb = emb[:, 1:]
         elif rollout_n == 1:
-            teacher_pred = jepa.predict(emb[:, :history_size], act_emb[:, :history_size])
+            teacher_pred = _teacher_forcing_pred(jepa, emb, act_emb, history_size)
             pred_emb = teacher_pred
             tgt_emb = emb[:, 1 : history_size + 1]
         else:
-            teacher_pred = jepa.predict(emb[:, :history_size], act_emb[:, :history_size])
+            teacher_pred = _teacher_forcing_pred(jepa, emb, act_emb, history_size)
             rollout = emb[:, :history_size]
             for step in range(rollout_n):
                 pred_step = jepa.predict(
@@ -164,6 +195,18 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             output[f"idm_loss{level_suffix}"] = idm_loss
             level_loss = level_loss + idm_coeff * idm_loss
 
+        stride_heads = getattr(jepa, "stride_heads", {})
+        for stride, head in stride_heads.items():
+            head_emb = output[f"stride{stride}_embed_{level}"]
+            head_pred = _teacher_forcing_pred(
+                head, head_emb, output[f"stride{stride}_action_{level}"], history_size
+            )
+            head_tgt = head_emb.detach() if level_cfg.wm.get("detach_pred_target") else head_emb
+            head_loss = F.mse_loss(head_pred, head_tgt[:, 1 : history_size + 1])
+            output[_component_loss_key(f"stride{stride}", "embed", level_suffix)] = head_loss
+            head_weight = float(level_cfg.get("stride_heads", {}).get("weight", 1.0)) / len(stride_heads)
+            level_loss = level_loss + head_weight * head_loss
+
         if level_loss is None:
             continue
         output[f"loss{level_suffix}"] = level_loss
@@ -184,9 +227,63 @@ def create_world_model(cfg):
     from models.encoders.build_encoder import build_encoder
     from models.encoders.seq_encoder import SequenceEncoder, SequenceMLPEncoder
     from models.hjepa import HJEPA
-    from models.jepa import FusionEncoder, JEPA, ProjectedEncoder, ProjectedPredictor
+    from models.jepa import FusionEncoder, JEPA, ProjectedEncoder, ProjectedPredictor, StridePredictor
     from models.module import Embedder, build_projector
     from models.predictors.predictors import ARPredictor, CausalTransformerPredictor
+
+    def build_dynamics(level, embed_dim, hidden_dim, stride=None):
+        """Predictor, action encoder (with its queue size) and action embedding of a level.
+        stride: None for the level's own modules, else the stride of a stride head."""
+        level_cfg = cfg[f"level{level}"]
+        predictor_cfg = dict(level_cfg.predictor)
+        if predictor_cfg.pop("type", None) == "causal_transformer":
+            predictor = CausalTransformerPredictor(input_dim=embed_dim, **predictor_cfg)
+        else:
+            predictor_projector_cfg = predictor_cfg.pop("projector")
+            predictor = ProjectedPredictor(
+                ARPredictor(
+                    num_frames=level_cfg.wm.history_size,
+                    input_dim=embed_dim,
+                    output_dim=hidden_dim,
+                    **predictor_cfg,
+                ),
+                build_projector(
+                    predictor_projector_cfg,
+                    input_dim=hidden_dim,
+                    output_dim=embed_dim,
+                ),
+            )
+
+        action_encoder = None
+        queue_size = 0
+        if "action_encoder" in level_cfg:
+            action_encoder_kwargs = dict(level_cfg.action_encoder)
+            queue_size = int(action_encoder_kwargs.pop("queue_size", 0))
+            if action_encoder_kwargs.pop("type", "sequence") == "mlp":
+                action_encoder = SequenceMLPEncoder(
+                    temporal_stride=int(level_cfg.get("stride", 1) if stride is None else stride),
+                    **action_encoder_kwargs,
+                )
+            else:
+                if stride is not None:
+                    # A head pools `stride` actions of the level below per hop.
+                    action_encoder_kwargs["max_chunk"] = max(
+                        int(action_encoder_kwargs.get("max_chunk", stride)), stride
+                    )
+                action_encoder = SequenceEncoder(**action_encoder_kwargs)
+
+        action_embed_kwargs = dict(level_cfg.get("action_embed", {}))
+        if action_embed_kwargs.pop("type", None) == "identity":
+            action_embed = torch.nn.Identity()
+        else:
+            if level == 1:
+                action_embed_kwargs["input_dim"] = (
+                    cfg.data.dataset.level1.frameskip * cfg.level1.wm.action_dim
+                )
+            action_embed_kwargs["emb_dim"] = embed_dim
+            action_embed = Embedder(**action_embed_kwargs)
+
+        return predictor, action_encoder, queue_size, action_embed
 
     jepas = []
     embed_dims = {}
@@ -196,6 +293,7 @@ def create_world_model(cfg):
     for level in range(1, int(cfg.num_levels) + 1):
         level_cfg = cfg[f"level{level}"]
         target_length = int(level_cfg.wm.history_size) + int(level_cfg.wm.get("rollout_n", 1))
+        stride_head_strides = _stride_head_strides(cfg, level)
         encoder_cfg = dict(level_cfg.encoder)
         encoder_projector_cfg = encoder_cfg.pop("projector")
 
@@ -269,47 +367,21 @@ def create_world_model(cfg):
             )
         embed_dims[level] = embed_dim
 
-        predictor_cfg = dict(level_cfg.predictor)
-        if predictor_cfg.pop("type", None) == "causal_transformer":
-            predictor = CausalTransformerPredictor(input_dim=embed_dim, **predictor_cfg)
-        else:
-            predictor_projector_cfg = predictor_cfg.pop("projector")
-            predictor = ProjectedPredictor(
-                ARPredictor(
-                    num_frames=level_cfg.wm.history_size,
-                    input_dim=embed_dim,
-                    output_dim=hidden_dim,
-                    **predictor_cfg,
-                ),
-                build_projector(
-                    predictor_projector_cfg,
-                    input_dim=hidden_dim,
-                    output_dim=embed_dim,
-                ),
+        predictor, action_encoder, queue_size, action_embed = build_dynamics(
+            level, embed_dim, hidden_dim
+        )
+
+        stride_heads = {}
+        for stride in stride_head_strides:
+            head_predictor, head_action_encoder, _, head_action_embed = build_dynamics(
+                level, embed_dim, hidden_dim, stride
             )
-
-        action_encoder = None
-        queue_size = 0
-        if "action_encoder" in level_cfg:
-            action_encoder_kwargs = dict(level_cfg.action_encoder)
-            queue_size = int(action_encoder_kwargs.pop("queue_size", 0))
-            if action_encoder_kwargs.pop("type", "sequence") == "mlp":
-                action_encoder = SequenceMLPEncoder(
-                    temporal_stride=int(level_cfg.get("stride", 1)), **action_encoder_kwargs
-                )
-            else:
-                action_encoder = SequenceEncoder(**action_encoder_kwargs)
-
-        action_embed_kwargs = dict(level_cfg.get("action_embed", {}))
-        if action_embed_kwargs.pop("type", None) == "identity":
-            action_embed = torch.nn.Identity()
-        else:
-            if level == 1:
-                action_embed_kwargs["input_dim"] = (
-                    cfg.data.dataset.level1.frameskip * cfg.level1.wm.action_dim
-                )
-            action_embed_kwargs["emb_dim"] = embed_dim
-            action_embed = Embedder(**action_embed_kwargs)
+            stride_heads[str(stride)] = StridePredictor(
+                action_encoder=head_action_encoder,
+                action_embed=head_action_embed,
+                predictor=head_predictor,
+                target_length=int(level_cfg.wm.history_size) + 1,
+            )
 
         jepa = JEPA(
             encoder=encoder,
@@ -321,6 +393,7 @@ def create_world_model(cfg):
             temporal_stride=int(level_cfg.get("stride", 1)),
             temporal_window_size=int(level_cfg.get("window_size", 1)),
             target_length=target_length,
+            stride_heads=stride_heads,
         )
 
         if float(level_cfg.get("idm_coeff", 0.0)) > 0:

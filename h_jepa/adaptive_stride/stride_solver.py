@@ -2,7 +2,8 @@
 
 The existing planner (hierarchical_solver.py) plans every upper level with one stride (2 steps of the
 level below per hop). Here an upper level can have one planner per stride (2, 4, 8), each using the
-stride predictor trained for that level and stride by Experiment 1 (adaptive_stride/run.py --level L),
+stride predictor trained for that level and stride by Experiment 1 (adaptive_stride/run.py --level L) or
+with the model itself (the checkpoint's own stride heads, level.stride_heads in the training config),
 each planning with the planner's own cost (JEPA.criterion) and solver settings. Top-down, at each level:
 
   1. every stride that fits plans toward the target: the goal at the top level, the subgoal handed
@@ -23,6 +24,7 @@ schedule leaves the top level one hop, the original planner's code runs as is.
 
 Enabled by a `stride` section in the eval config (planning_eval.build_solver):
   +stride.mode=agree +stride.heads.level2=DIR [+stride.heads.level3=DIR ...]
+  +stride.heads.level2=model   the checkpoint's own stride heads instead of an Experiment 1 directory
   +stride.thresholds=FILE.json +stride.log=DIR
   +stride.native=true   no stride predictors at all: every level uses the model's own predictor
                         (a check of this code path against the original planner).
@@ -107,12 +109,31 @@ def action_queue(model, level, action_encoder, k, h5_path, normalizer, frameskip
     return action_encoder(w[:, None])[:, 0].float()                              # [n, latent action dim]
 
 
+def load_stride_heads(train_cfg, model, level, heads_dir, strides, device, seed):
+    """The stride predictors of `level` by stride: the checkpoint's own stride heads (heads_dir = 'model',
+    trained with the model by level.stride_heads) or Experiment 1's predictor_k*.pt in heads_dir."""
+    if str(heads_dir) == 'model':
+        heads = {int(k): sp for k, sp in getattr(model.get_level(level), 'stride_heads', {}).items() if int(k) in strides}
+        assert heads, f'the checkpoint has no level-{level} stride heads for strides {strides}'
+        return heads
+    made = _experiment1().make_models(train_cfg, device, seed, level)
+    heads = {}
+    for k in strides:
+        path = Path(heads_dir) / f'predictor_k{k}.pt'
+        if not path.exists():
+            continue
+        made[k].load_state_dict(torch.load(path, map_location=device, weights_only=True), strict=True)
+        heads[k] = made[k]
+    assert heads, f'no predictor_k*.pt for strides {strides} in {heads_dir}'
+    return heads
+
+
 def build_stride_levels(cfg, model, level, heads_dir, strides, device):
-    """One JEPA per stride for `level`: the backbone's encoder of that level with the Experiment 1
-    predictor, action encoder and action embedding for that stride, plus its action queue."""
+    """One JEPA per stride for `level`: the backbone's encoder of that level with the stride predictor
+    (predictor, action encoder and action embedding) for that stride, plus its action queue. With the
+    checkpoint's own heads, the level's own predictor also plans at its trained stride."""
     from omegaconf import OmegaConf
     from models.jepa import JEPA
-    run = _experiment1()
     st = cfg.stride
     ckpt_dir = Path(str(cfg.policy)).parent
     if not OmegaConf.has_resolver('eval'):
@@ -121,15 +142,11 @@ def build_stride_levels(cfg, model, level, heads_dir, strides, device):
     normalizer = torch.load(ckpt_dir / 'normalizer.pt', map_location='cpu', weights_only=False)
     h5 = Path(st.get('train_h5') or Path(str(cfg.cache_dir)) / f'{train_cfg.data.dataset.name}.h5')
     frameskip = int(train_cfg.data.dataset.level1.frameskip)
-    heads = run.make_models(train_cfg, device, int(st.get('head_seed', cfg.seed)), level)
     native = model.get_level(level)
     levels = {}
-    for k in strides:
-        path = Path(heads_dir) / f'predictor_k{k}.pt'
-        if not path.exists():
-            continue
-        sp = heads[k]
-        sp.load_state_dict(torch.load(path, map_location=device, weights_only=True), strict=True)
+    if str(heads_dir) == 'model' and int(native.temporal_stride) in strides:
+        levels[int(native.temporal_stride)] = native
+    for k, sp in load_stride_heads(train_cfg, model, level, heads_dir, strides, device, int(st.get('head_seed', cfg.seed))).items():
         jepa = JEPA(encoder=native.encoder, predictor=sp.predictor, action_embed=sp.action_embed, action_encoder=sp.action_encoder,
                     level=level, action_queue_size=4000, temporal_stride=k, temporal_window_size=1, target_length=2)
         jepa = jepa.to(device).eval().requires_grad_(False)
@@ -138,7 +155,6 @@ def build_stride_levels(cfg, model, level, heads_dir, strides, device):
         q = jepa.latent_action_queue
         print(f'[stride] level {level} k={k}: predictor loaded, action queue {tuple(q.shape)} std {[round(v, 3) for v in q.std(0).tolist()]}', flush=True)
         levels[k] = jepa
-    assert levels, f'no predictor_k*.pt for strides {strides} in {heads_dir}'
     return levels
 
 

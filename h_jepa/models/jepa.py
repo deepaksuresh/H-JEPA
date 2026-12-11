@@ -116,6 +116,40 @@ class ProjectedPredictor(nn.Module):
         return rearrange(preds, "(b t) ... -> b t ...", b=emb.size(0))
 
 
+class StridePredictor(nn.Module):
+    """Action encoder, action embedding and predictor of one level for hops of one stride."""
+
+    def __init__(self, action_encoder, action_embed, predictor, target_length: int | None = None):
+        super().__init__()
+        self.action_encoder = action_encoder
+        self.action_embed = action_embed
+        self.predictor = predictor
+        self.target_length = None if target_length is None else int(target_length)
+
+    def embed_actions(self, actions, action_mask=None):
+        """Pool each hop's lower-level actions into one action embedding
+        actions: (B, T, stride, A)
+        action_mask: (B, T, stride), True = padding
+        """
+        if action_mask is None:
+            return self.action_embed(self.action_encoder(actions))
+        return self.action_embed(self.action_encoder(actions, action_mask))
+
+    def predict(self, emb, act_emb):
+        """Predict the state one stride ahead
+        emb: (B, T, D)
+        act_emb: (B, T, A_emb)
+        """
+        return self.predictor(emb, act_emb)
+
+    def forward(self, z, a):
+        """One hop from a single state
+        z: (B, D)
+        a: (B, stride, A)
+        """
+        return self.predict(z[:, None], self.embed_actions(a[:, None]))[:, 0]
+
+
 class JEPA(nn.Module):
     def __init__(
         self,
@@ -128,6 +162,7 @@ class JEPA(nn.Module):
         temporal_stride: int = 1,
         temporal_window_size: int = 1,
         target_length: int | None = None,
+        stride_heads: dict | None = None,
     ):
         super().__init__()
 
@@ -139,6 +174,8 @@ class JEPA(nn.Module):
         self.temporal_stride = int(temporal_stride)
         self.temporal_window_size = int(temporal_window_size)
         self.target_length = None if target_length is None else int(target_length)
+        # Auxiliary predictors of this level for longer strides, keyed by stride.
+        self.stride_heads = nn.ModuleDict(stride_heads or {})
         self.configure_action_queue(action_queue_size)
 
     def _state_windows(

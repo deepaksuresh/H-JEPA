@@ -11,7 +11,6 @@ import argparse, csv, hashlib, json, os, random, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 import torch
-from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 from core import STRIDES, mse, rollout
 
@@ -117,16 +116,9 @@ def extract(path, ids, model, normalizer, device, frameskip, encode_batch, level
     return result
 
 
-class StridePredictor(nn.Module):
-    def __init__(self, level):
-        super().__init__(); self.action_encoder=level.action_encoder; self.action_embed=level.action_embed; self.predictor=level.predictor
-    def forward(self,z,a):
-        act=self.action_embed(self.action_encoder(a[:,None]))
-        return self.predictor(z[:,None],act)[:,0]
-
-
 def make_models(cfg,device,seed,level=2):
     from hjepa_utils import create_world_model
+    from models.jepa import StridePredictor
     from omegaconf import OmegaConf
     models={}
     for k in STRIDES:
@@ -139,7 +131,7 @@ def make_models(cfg,device,seed,level=2):
         lc.action_encoder.max_chunk=max(STRIDES)+1
         lc.action_encoder.queue_size=0
         wm,_=create_world_model(c)
-        models[k]=StridePredictor(wm.get_level(level)).to(device)
+        lv=wm.get_level(level); models[k]=StridePredictor(lv.action_encoder,lv.action_embed,lv.predictor).to(device)
         del wm
     return models
 

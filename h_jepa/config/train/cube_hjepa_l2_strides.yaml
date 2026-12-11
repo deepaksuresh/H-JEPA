@@ -1,0 +1,16 @@
+# OGBench Cube: cube_hjepa_l2 with stride heads on level 2 (see adaptive_stride/README_STRIDE_TRAINING.md).
+# A stride-k head needs history_size * k / stride + 1 level steps, set below as the level's num_steps.
+# Clip: 13 level-2 steps = 25 level-1 steps (cube_hjepa_l2: 4 level-2 steps = 7 level-1 steps).
+# A Cube episode has 41 level-1 steps (201 environment steps at frameskip 5).
+defaults:
+- cube_hjepa_l2
+- _self_
+output_model_name: cube_hjepa_l2_strides
+data:
+  dataset:
+    level2:
+      num_steps: ${eval:'${level2.wm.history_size} * max(${level2.stride_heads.strides}) // ${level2.stride} + 1'}
+level2:
+  stride_heads:
+    strides: [4, 8]
+    weight: 1.0

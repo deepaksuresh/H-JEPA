@@ -1,0 +1,30 @@
+# FourRoom Distractors: fourroom_hjepa_l4 with stride heads on levels 2, 3 and 4 (see adaptive_stride/README_STRIDE_TRAINING.md).
+# A stride-k head needs history_size * k / stride + 1 level steps, set below as the level's num_steps.
+# Level 2: 13 level-2 steps = 25 level-1 steps. Level 3: 13 level-3 steps = 49 level-1 steps.
+# Level 4: stride 4 only, 7 level-4 steps = 49 level-1 steps; a stride-8 head would need 97 level-1 steps,
+# more than the 81 of a FourRoom episode.
+# Clip: 49 level-1 steps (fourroom_hjepa_l4: 25).
+defaults:
+- fourroom_hjepa_l4
+- _self_
+output_model_name: fourroom_hjepa_l4_strides
+data:
+  dataset:
+    level2:
+      num_steps: ${eval:'${level2.wm.history_size} * max(${level2.stride_heads.strides}) // ${level2.stride} + 1'}
+    level3:
+      num_steps: ${eval:'${level3.wm.history_size} * max(${level3.stride_heads.strides}) // ${level3.stride} + 1'}
+    level4:
+      num_steps: ${eval:'${level4.wm.history_size} * max(${level4.stride_heads.strides}) // ${level4.stride} + 1'}
+level2:
+  stride_heads:
+    strides: [4, 8]
+    weight: 1.0
+level3:
+  stride_heads:
+    strides: [4, 8]
+    weight: 1.0
+level4:
+  stride_heads:
+    strides: [4]
+    weight: 1.0

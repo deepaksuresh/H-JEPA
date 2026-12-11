@@ -52,6 +52,8 @@ python eval.py $C output.dir=fixed8 +stride.mode=fixed +stride.fixed=8
 ```
 
 More levels: add `+stride.heads.level3=DIR` (and so on) with the matching eval config (`fourroom_l3`).
+For a model trained with stride heads (`README_STRIDE_TRAINING.md`), `+stride.heads.level2=model` takes
+the level's stride predictors from the checkpoint itself instead of an Experiment 1 directory.
 `+stride.native=true +stride.mode=fixed +stride.fixed=2` runs the new solver with the model's own
 predictors at every level, as a check of the new code path. Each process needs about 2.6 GB of GPU
 memory. Tests: `python -m unittest adaptive_stride.test_stride_solver`.
