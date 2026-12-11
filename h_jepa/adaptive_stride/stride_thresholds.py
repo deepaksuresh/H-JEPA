@@ -2,7 +2,7 @@
 
 Input: the stride log directory of a mode=record run (it executes stride 2 and logs, at every planning
 call, how far each longer stride's first landing point is from the next shorter stride's plan after two hops).
-Output: {stride: threshold} as JSON, the given quantile of each stride's logged disagreement.
+Output: {level: {stride: threshold}} as JSON, the given quantile of each stride's logged disagreement.
 
 Usage: python adaptive_stride/stride_thresholds.py RECORD_RUN/stride_log thresholds.json [--quantile 0.7]
 """
@@ -20,13 +20,14 @@ def main():
     values = {}
     for path in glob.glob(args.log_dir + '/stride_log_*.jsonl'):
         for line in open(path):
-            for stride, v in json.loads(line).get('disagreement', {}).items():
-                values.setdefault(stride, []).extend(v)
+            for level, rec in json.loads(line).get('levels', {}).items():
+                for stride, v in rec.get('disagreement', {}).items():
+                    values.setdefault(level, {}).setdefault(stride, []).extend(x for x in v if x is not None)
     if not values:
         raise SystemExit(f'no disagreement records under {args.log_dir}')
-    out = {k: float(np.quantile(v, args.quantile)) for k, v in sorted(values.items(), key=lambda kv: int(kv[0]))}
+    out = {lv: {k: float(np.quantile(v, args.quantile)) for k, v in sorted(d.items(), key=lambda kv: int(kv[0])) if v} for lv, d in sorted(values.items())}
     json.dump(out, open(args.out, 'w'))
-    print('thresholds', out, 'from', {k: len(v) for k, v in values.items()}, 'planning calls')
+    print('thresholds', out, 'from', {lv: {k: len(v) for k, v in d.items()} for lv, d in values.items()}, 'planning calls')
 
 
 if __name__ == '__main__':

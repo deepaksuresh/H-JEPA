@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from adaptive_stride.stride_solver import MultiStrideSolver, StrideLevel1Cost
+from adaptive_stride.stride_solver import MultiStrideSolver, StrideCost, choose
 
 
 def plans(offset4=0.0, offset8=0.0, n=3, d=6):
@@ -19,8 +19,11 @@ def plans(offset4=0.0, offset8=0.0, n=3, d=6):
 class Choice(unittest.TestCase):
     thr = {4: 1e-3, 8: 1e-3}
 
-    def pick(self, p, mode="agree", fixed=2, strides=(2, 4, 8)):
-        return MultiStrideSolver.choose({k: p[k] for k in strides}, list(strides), mode, fixed, self.thr, 3)
+    def pick(self, p, mode="agree", fixed=2, strides=(2, 4, 8), units=24):
+        plans = {k: p[k] for k in strides}; n = len(next(iter(plans.values())))
+        u = torch.full((n,), units) if isinstance(units, int) else torch.tensor(units)
+        hops = {k: torch.div(u + k - 1, k, rounding_mode="floor") for k in plans}
+        return choose(plans, hops, u, mode, fixed, self.thr)
 
     def test_all_agree_picks_longest(self):
         chosen, dis = self.pick(plans())
@@ -42,11 +45,17 @@ class Choice(unittest.TestCase):
 
     def test_fixed_and_record(self):
         self.assertEqual(self.pick(plans(), mode="fixed", fixed=4, strides=(4,))[0].tolist(), [4, 4, 4])
+        self.assertEqual(self.pick(plans(), mode="fixed", fixed=4)[0].tolist(), [4, 4, 4])
         chosen, dis = self.pick(plans(offset8=1.0), mode="record")
         self.assertEqual(chosen.tolist(), [2, 2, 2]); self.assertGreater(float(dis[8].min()), 0.1)
 
+    def test_a_stride_must_fit_the_distance_to_cover(self):   # per environment: 4 steps to cover rules out stride 8
+        chosen, dis = self.pick(plans(), units=[24, 4, 2])
+        self.assertEqual(chosen.tolist(), [8, 4, 2])
+        self.assertEqual(self.pick(plans(), mode="fixed", fixed=8, units=[24, 4, 2])[0].tolist(), [8, 4, 2])
 
-class Level1Cost(unittest.TestCase):
+
+class LowerLevelCost(unittest.TestCase):
     def test_scores_the_goal_step_only(self):
         class L1(torch.nn.Module):
             level = 1
@@ -56,7 +65,7 @@ class Level1Cost(unittest.TestCase):
         class L2(torch.nn.Module):
             def encode(self, info, key, chunk_temporal_inputs, temporal_stride):
                 return {"embed_0": 2.0 * info[key]}
-        cost = StrideLevel1Cost(model=L1(), upper_models=[L2()])
+        cost = StrideCost(model=L1(), upper_models=[L2()])
         b, s, t, d = 2, 3, 8, 4
         actions = torch.ones(b, s, t, d)
         step = torch.tensor([2, 8])[:, None].expand(b, s)
