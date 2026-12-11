@@ -126,5 +126,57 @@ class ParallelPlanning(unittest.TestCase):
         self.assertNotIn(threading.get_ident(), par_threads)
 
 
+class LazyPlanning(unittest.TestCase):
+    """Agree mode plans a shorter stride only when the longer ones disagree; the choice is the same as planning all."""
+
+    def run_level(self, landing, lazy, thr=0.5):
+        """landing[k]: [n] where the stride-k plan lands at each hop count (state at hop j = j * landing[k])."""
+        import types
+
+        from adaptive_stride.stride_solver import KEY, choose
+
+        class Solver:
+            def __init__(self, k):
+                self.k, self.calls = k, 0
+            def solve(self, info_dict, planning_horizon, steps_taken, eval_budget):
+                self.calls += 1
+                j = torch.arange(planning_horizon + 1, dtype=torch.float32)[None, :, None]
+                return {"predictions": {"predicted_embed_0": (j * landing[self.k][:, None, None]).expand(-1, -1, 4).clone()}}
+
+        n = len(landing[2])
+        levels = [types.SimpleNamespace(temporal_stride=1), types.SimpleNamespace(temporal_stride=2)]
+        solvers = {KEY * 2 + k: Solver(k) for k in (2, 4, 8)}
+        thresholds = {2: {4: thr, 8: thr}}
+        s = MultiStrideSolver(solvers, levels, level_strides={2: [2, 4, 8]}, mode="agree", fixed={2: 2}, thresholds=thresholds, lazy=lazy)
+        s._config = types.SimpleNamespace(level2=types.SimpleNamespace(action_cost_weight=0.0))
+        args = (torch.zeros(n, 1, 4), torch.full((n,), 24), {}, {"embed_2": torch.zeros(n, 1, 4)}, 0, 210)
+        if lazy:
+            plans, hops, units, chosen, dis = s._plan_agree(2, [2, 4, 8], 2, *args)
+        else:
+            plans, hops, units = s._plan(2, [2, 4, 8], *args)
+            chosen, dis = choose(plans, hops, units, "agree", 2, thresholds[2])
+        sub = torch.stack([plans[int(k)][i, 1] for i, k in enumerate(chosen.tolist())])
+        return chosen.tolist(), {k: v.calls for k, v in solvers.items()}, sub
+
+    def check(self, landing, want, want_calls):
+        landing = {k: torch.tensor(v, dtype=torch.float32) for k, v in landing.items()}
+        chosen, calls, sub = self.run_level(landing, lazy=True)
+        full, full_calls, full_sub = self.run_level(landing, lazy=False)
+        self.assertEqual(chosen, want); self.assertEqual(full, want)
+        self.assertTrue(torch.equal(sub, full_sub))
+        self.assertEqual({k % 100: c for k, c in calls.items()}, want_calls)
+        self.assertEqual(set(full_calls.values()), {1})              # lazy off plans every stride
+
+    def test_longest_agrees_skips_the_shortest(self):
+        self.check({8: [2.0], 4: [1.0], 2: [9.0]}, [8], {2: 0, 4: 1, 8: 1})   # stride 8 lands at 2 = two stride-4 hops
+
+    def test_falls_back_one_stride_at_a_time(self):
+        self.check({8: [9.0], 4: [2.0], 2: [1.0]}, [4], {2: 1, 4: 1, 8: 1})
+        self.check({8: [9.0], 4: [7.0], 2: [1.0]}, [2], {2: 1, 4: 1, 8: 1})
+
+    def test_environments_choose_separately(self):
+        self.check({8: [2.0, 9.0, 9.0], 4: [1.0, 2.0, 7.0], 2: [9.0, 1.0, 1.0]}, [8, 4, 2], {2: 1, 4: 1, 8: 1})
+
+
 if __name__ == "__main__":
     unittest.main()

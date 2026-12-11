@@ -94,6 +94,10 @@ environment), and train Experiment 1 predictors or use the checkpoint's own head
 
 ## Log
 
+- 2026-12-12: agreement mode plans a shorter stride only when the longer ones disagree (`stride.lazy`, same
+  choice). Agreed order for Cube: after the stage 1 gate, train Cube 2 and 3 levels and evaluate both the
+  original planner and the agreement planner on the published task (parity; the task only leaves room for
+  strides 2 and 4), before the task is changed. Owed first: Cube smokes of training and of the planner.
 - 2026-12-11 (later): the planner plans a level's strides concurrently (`stride.parallel`, same results);
   the stride configs push finished runs to `HJEPA-adastride/checkpoints` (`hub.py`). One shared predictor
   for all strides considered and deferred (see "Not planned for now").
