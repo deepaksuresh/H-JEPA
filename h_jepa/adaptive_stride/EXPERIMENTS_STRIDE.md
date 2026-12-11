@@ -1,0 +1,90 @@
+# Stride experiments: plan and results
+
+Living record of the multi-stride experiments on this branch. Update the status and results columns as
+runs come in; add a dated line to the log at the bottom for every change of plan.
+
+Related files: `RUN_STRIDE_TRAINING.md` (commands for the training runs), `README_STRIDE_TRAINING.md`
+(stride heads in training), `README_STRIDE_PLANNER.md` (multi-stride planner and the results so far).
+
+## The question
+
+H-JEPA plans every upper level with stride 2 and gets reach from depth. Can an upper level also plan
+with longer strides (4, 8), chosen per planning call, and does training the long-stride predictors inside
+the model (so their losses reach the encoders) help or harm?
+
+## Done
+
+| # | Experiment | Result | Where |
+|---|---|---|---|
+| D1 | Planner with long strides, existing 2-level FourRoom models plus Experiment 1 predictors, seeds 42-44, 50 tasks each | Original planner 89.3%, fixed stride 8 92.0%, longest stride that agrees 92.7% of 150 tasks; no pair differs significantly (p = 0.38 to 1.00) | `README_STRIDE_PLANNER.md` |
+| D2 | Same code on a 3-level FourRoom model (code paths only) | Every mode runs; with the model's own predictors the new planner and the original both solve 10 of 10 tasks | `README_STRIDE_PLANNER.md` |
+| D3 | Training code with stride heads, smoke only | Off = bit-identical training; 2- and 3-level FourRoom configs run on a GPU under the published settings; memory measured | `RUN_STRIDE_TRAINING.md` |
+
+Two facts from D1 that shape everything below: a planning evaluation is not reproducible run to run (the
+same command gave 9 and then 10 of 10), and the 2-level FourRoom baseline alone moved from 84% to 92%
+across seeds. Differences under about 13 points between two single 50-task runs are not evidence.
+
+## Planned
+
+Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate before it passes.
+
+### Stage 1: FourRoom, 2 and 3 levels (the gate for everything after)
+
+| # | Run | Config | Status | Original planner | Fixed 8 | Agreement | Notes |
+|---|---|---|---|---|---|---|---|
+| 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | todo | | | | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds) |
+| 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | todo | | | | control: 96.0 +/- 1.1 published (original planner) |
+| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | todo | | | | three seeds make the gate decision much firmer |
+
+What it can show: whether training with the heads harms the model (original planner clearly below its
+control), and whether heads trained with the model plan better than ones added afterwards.
+
+**Gate to stage 2 and beyond:** the original planner on the new models is not clearly below its control
+(not 13 or more points below on a single seed; not significantly below on three). If it is, stop and
+revisit the head loss weight (`stride_heads.weight`, untuned at 1.0) before any further training.
+
+### Stage 2: FourRoom, 4 levels
+
+| # | Run | Config | Status | Original planner | Fixed 8 | Agreement | Notes |
+|---|---|---|---|---|---|---|---|
+| 2a | 4 levels, heads 4 and 8 on levels 2 and 3, 4 on level 4, seed 42 | `fourroom_hjepa_l4_strides` | todo | | | | control: 80.0 +/- 4.0 published; stride 8 does not fit an episode at level 4 |
+
+Low priority: the published 4-level model is below the 3-level one in every environment.
+
+### Stage 3: the other environments, all depths
+
+Order: AntMaze and Push-T first, since their published tasks are long enough for the planner to use
+strides of 4 and 8 (18- and 16-step upper lookaheads); then Cube.
+
+| # | Run | Config | Status | Result | Notes |
+|---|---|---|---|---|---|
+| 3a | AntMaze, 2 / 3 / 4 levels | to write | todo | | published: 39.3 / 73.3 / 63.3; level 1 uses proprio (accepted by the head checks) |
+| 3b | Push-T, 2 / 3 / 4 levels | to write | todo | | published: 45.3 / 17.3 / 0.7 |
+| 3c | Cube, 2 levels, existing data and task | `cube_hjepa_l2_strides` | todo | | published: 47.3 +/- 2.7. The published task is 4 level-1 steps long, so only the original planner can be evaluated: this run tests harm, not long strides |
+| 3d | Cube, 3 levels | `cube_hjepa_l3_strides` | todo | | after 3c and after the task is changed (stage 4) |
+
+Before any stage-3 run: write the missing configs (which strides fit depends on each dataset's episode
+length), smoke-test each config on that environment's real data on a GPU (memory differs per
+environment), and train Experiment 1 predictors or use the checkpoint's own heads for the planner.
+
+### Stage 4: Cube with real pick-and-place tasks
+
+| # | Work | Status | Notes |
+|---|---|---|---|
+| 4a | Replace the published Cube task (short windows centred on the grasp) with longer pick-and-place tasks | todo | needed before long strides can be evaluated on Cube at all |
+| 4b | Baselines of the published models on the new tasks | todo | |
+| 4c | Models with stride heads on the new tasks, 2 and 3 levels | todo | |
+
+## Not planned for now
+
+- Choosing strides with a learned energy, or replacing the planning cost with one. Offline, a linear head
+  trained with the objective of Destrade et al. (arXiv 2601.00844) on frozen latents orders states by true
+  maze distance (0.95 rank agreement) where plain latent distance does not (0.5); it has not been tried in
+  the planner.
+- Letting the lower level run to its subgoal before replanning (the compute saving of long strides).
+
+## Log
+
+- 2026-12-11: D1 to D3 done; plan above agreed (stage order, gate after stage 1, AntMaze and Push-T before
+  Cube in stage 3, Cube task change last). Open questions for the H-JEPA authors: the paper has no stride
+  ablation; stride 2 is reported, unpublished, to train better than stride 3.
