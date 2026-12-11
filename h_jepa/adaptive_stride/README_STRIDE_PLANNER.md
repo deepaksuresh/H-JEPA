@@ -58,6 +58,12 @@ the level's stride predictors from the checkpoint itself instead of an Experimen
 predictors at every level, as a check of the new code path. Each process needs about 2.6 GB of GPU
 memory. Tests: `python -m unittest adaptive_stride.test_stride_solver`.
 
+A level's strides are planned concurrently (one thread per stride; each has its own solver, actions and
+random generator, so the plans are the same as when planned one after another, which
+`+stride.parallel=false` does). In a single evaluation process this saves up to about 40% of the upper
+level's planning time in agreement mode, where the stride-2 plan is the longest of the three; when many
+evaluation processes already share one GPU it saves little.
+
 ## Results (FourRoom Distractors, the 50 published tasks)
 
 Two-level models of seeds 42 to 44 with their Experiment 1 level-2 predictors; thresholds from a

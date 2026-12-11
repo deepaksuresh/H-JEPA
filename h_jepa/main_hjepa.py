@@ -22,6 +22,7 @@ from utils import (
     ResumeCheckpoint,
 )
 from final_probing_decoding_eval import FinalProbingDecodingEvalCallback
+from hub import HubUploadCallback
 from data import (
     Compose,
     build_normalizer_artifact,
@@ -308,6 +309,10 @@ def run(cfg):
     resume_callbacks = [ResumeCheckpoint(resume_file, resume_every)] if resume_every else []
     spt.set(requeue_checkpoint=not resume_every)  # lightning_resume/ already holds the full state
 
+    # Last, so that the model object and the end-of-training evals are on disk when it pushes the run.
+    hub_cfg = cfg.get("hub")
+    hub_callbacks = [HubUploadCallback(cfg, run_dir)] if hub_cfg and hub_cfg.enabled else []
+
     trainer = pl.Trainer(
         **cfg.trainer,
         callbacks=[
@@ -317,6 +322,7 @@ def run(cfg):
         planning_eval_callback,
         final_probing_decoding_eval_callback,
         lr_callback,
+        *hub_callbacks,
         ],
         logger=logger,
         enable_checkpointing=False,

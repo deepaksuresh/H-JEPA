@@ -1,0 +1,7 @@
+# Push the finished run to the Hugging Face Hub (hub.py). A failed push never fails the run.
+enabled: true
+repo: HJEPA-adastride/checkpoints   # created if missing and yours
+path: ${output_model_name}/seed${seed}
+weights: latest      # latest: the final model object only | all: also every epoch's
+private: true        # only used when the repo is created
+dry_run: false       # true: list what would be uploaded, upload nothing

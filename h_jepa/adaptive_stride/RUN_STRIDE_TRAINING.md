@@ -41,12 +41,13 @@ batch size you will use, and logs the head losses (`fit/stride4_loss_level2`, `f
 and for 3 levels also `..._level3`).
 
 ```bash
-SMOKE="+trainer.max_steps=100 +trainer.limit_val_batches=2 planning_eval.enabled=false final_probing_decoding_eval.enabled=false"
+SMOKE="+trainer.max_steps=100 +trainer.limit_val_batches=2 planning_eval.enabled=false final_probing_decoding_eval.enabled=false hub.enabled=false"
 python main_hjepa.py --config-name fourroom_hjepa_l2_strides seed=42 output_model_name=smoke_l2_strides $SMOKE
 python main_hjepa.py --config-name fourroom_hjepa_l3_strides seed=42 output_model_name=smoke_l3_strides $SMOKE
 ```
 
 Add the batch-size overrides from the next section if the published batch size does not fit.
+`hub.enabled=false` keeps smoke runs off the Hub (see "Upload to the Hub").
 
 ## Batch size and memory
 
@@ -76,6 +77,33 @@ closest to the published one, in order of preference:
 
 Speed on the shared 40 GB card, for orientation only: 3.1 steps/s for `fourroom_hjepa_l2` and 1.5 for
 `fourroom_hjepa_l2_strides`, both at batch 64.
+
+## Upload to the Hub
+
+The stride configs push each finished run to the Hugging Face Hub (`hub.py`, settings in
+`config/train/hub/adastride.yaml`): by default to the private repo `HJEPA-adastride/checkpoints`, under
+`<model name>/seed<seed>/`, the layout already used there. Before starting a run:
+
+```bash
+export HF_TOKEN=...        # a token with write access to the repo, or run `hf auth login` once
+```
+
+- **What is uploaded,** when training and its end-of-training evaluations have finished: the final
+  `<name>_object.ckpt`, `normalizer.pt`, `config.yaml`, `<name>_weights.ckpt` if the run wrote one, the
+  result files of `planning_eval/` and `final_probing_decoding_eval/` (yaml, json, csv, txt), and a short
+  `README.md`. Not uploaded: the per-epoch models, `lightning_resume/`, the Hydra logs. The repo's
+  `MANIFEST.csv` is not updated.
+- **A check at the start.** The run first writes a one-line `.push_check` file to the same place, so a
+  missing token or missing write access is reported in the first minute (`[hub] WARNING ...`). Training
+  continues either way, and the final push removes the file.
+- **A failed push never fails the run.** It prints the reason and the command that retries it, for example
+  from a login node when the compute node has no network: `python hub.py <run directory>`.
+- **Options:** `hub.enabled=false` (no upload), `hub.dry_run=true` (list the files, upload nothing),
+  `hub.weights=all` (also every epoch's model), `hub.repo=<repo>` and `hub.path=<folder>` (elsewhere; a
+  missing repo is created, private, if it is in your namespace).
+
+The evaluations of sections 4 and 5 are run by hand after training and are not uploaded by this; please
+send those as before, or add them to the same folder.
 
 ## 3. Train the 2-level model
 
@@ -161,5 +189,9 @@ evaluation above.
 Unit-tested and smoke-tested only. On a GPU it has run 60 training steps under the published settings
 (bf16-mixed, 12 workers) at batch 32 and 64 for 2 levels and batch 32 for 3 levels; no model has been
 trained with it, the loss weight (1.0) is untuned, and
-multi-GPU training and resuming a run were not tried. `README_STRIDE_TRAINING.md` lists exactly what was
+multi-GPU training and resuming a run were not tried. The upload was exercised with a stand-in for the
+Hub client and in dry-run mode at the end of a real (3-step) training run. Against the real Hub, creating
+a private repo and uploading the small files worked; the upload of a model file was not completed (slow
+connection), and nothing has been pushed to `HJEPA-adastride/checkpoints`. The start-of-run check will
+show on the first real run whether the push works there. `README_STRIDE_TRAINING.md` lists exactly what was
 and was not checked.

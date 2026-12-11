@@ -6,6 +6,7 @@
 # Clip: 49 level-1 steps (fourroom_hjepa_l4: 25).
 defaults:
 - fourroom_hjepa_l4
+- hub: adastride
 - _self_
 output_model_name: fourroom_hjepa_l4_strides
 data:

@@ -15,6 +15,11 @@ The loss is the mean squared error against the level's encoded states (not detac
 The encoders, each level's own predictor, SIGReg and the main loss are unchanged, and a config without
 `stride_heads` trains exactly as before.
 
+All of a level's heads are trained in the same step as the model: their losses are computed on the same
+batch and go through one backward pass with the level's own loss. Their forward passes are not merged into
+one batched call, because the heads differ in shape (a stride-k head pools k actions per hop) and the cost
+of a step is the image encoder, not the predictors.
+
 ## Config
 
 Inside a level's block of the training config:

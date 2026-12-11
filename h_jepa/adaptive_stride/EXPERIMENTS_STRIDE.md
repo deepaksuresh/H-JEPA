@@ -82,9 +82,21 @@ environment), and train Experiment 1 predictors or use the checkpoint's own head
   maze distance (0.95 rank agreement) where plain latent distance does not (0.5); it has not been tried in
   the planner.
 - Letting the lower level run to its subgoal before replanning (the compute saving of long strides).
+- One shared predictor for every stride, taking a variable-length action chunk, in place of one head per
+  stride; and training agreement in as a loss (one long step should match two chained short steps).
+  Candidate for after stage 1. Known so far: H-JEPA's action encoder already pools a chunk with a position
+  limit and a padding mask; HWM (arXiv 2604.03208) and Hi-LeWM (2607.12547) train one high-level predictor
+  on variable-length chunks, and the one comparison found is Hi-LeWM's random against fixed stride on
+  Push-T (46% vs 42%, and 20% vs 20%); it moves the stride decision without removing it (horizon and
+  subgoal timing are still tuned); the chained-steps loss has precedent in generative models and only
+  thin, recent precedent for dynamics; an earlier variable-length predictor of ours on Cube
+  (le-stride-wm) did not get planning to work.
 
 ## Log
 
+- 2026-12-11 (later): the planner plans a level's strides concurrently (`stride.parallel`, same results);
+  the stride configs push finished runs to `HJEPA-adastride/checkpoints` (`hub.py`). One shared predictor
+  for all strides considered and deferred (see "Not planned for now").
 - 2026-12-11: D1 to D3 done; plan above agreed (stage order, gate after stage 1, AntMaze and Push-T before
   Cube in stage 3, Cube task change last). Open questions for the H-JEPA authors: the paper has no stride
   ablation; stride 2 is reported, unpublished, to train better than stride 3.

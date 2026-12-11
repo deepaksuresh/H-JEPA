@@ -28,10 +28,12 @@ Enabled by a `stride` section in the eval config (planning_eval.build_solver):
   +stride.thresholds=FILE.json +stride.log=DIR
   +stride.native=true   no stride predictors at all: every level uses the model's own predictor
                         (a check of this code path against the original planner).
+  +stride.parallel=false   plan a level's strides one after another instead of concurrently (same results).
 """
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import hydra
@@ -192,7 +194,8 @@ def build_multi_stride_solver(cfg, model):
     fixed = st.get('fixed', 2)
     fixed = {as_level(k): int(v) for k, v in fixed.items()} if isinstance(fixed, (dict, DictConfig)) else {level: int(fixed) for level in level_strides}
     print(f'[stride] mode {mode}; strides per level {level_strides}; fixed {fixed if mode == "fixed" else "-"}; thresholds {thresholds or "-"}', flush=True)
-    return MultiStrideSolver(solvers, level_models, level_strides=level_strides, mode=mode, fixed=fixed, thresholds=thresholds, log_dir=st.get('log'))
+    return MultiStrideSolver(solvers, level_models, level_strides=level_strides, mode=mode, fixed=fixed, thresholds=thresholds, log_dir=st.get('log'),
+                             parallel=bool(st.get('parallel', True)))
 
 
 def choose(plans, hops, units, mode, fixed, thresholds):
@@ -222,9 +225,10 @@ def choose(plans, hops, units, mode, fixed, thresholds):
 
 
 class MultiStrideSolver(HierarchicalSolver):
-    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None):
+    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None, parallel=True):
         super().__init__(level_solvers=level_solvers, level_models=level_models)
         assert mode in ('fixed', 'agree', 'record')
+        self.parallel = bool(parallel)                               # plan a level's strides concurrently
         self.level_strides, self.mode, self.fixed, self.thresholds = dict(level_strides), mode, dict(fixed), dict(thresholds)
         self.n_levels = len(level_models)
         self.cover = {2: 1}                                          # level-1 steps per step of the level below `level`
@@ -265,9 +269,9 @@ class MultiStrideSolver(HierarchicalSolver):
         top = level == self.n_levels
         cfg = self._level_plan_config(level)
         units = torch.div(steps, self.cover[level], rounding_mode='floor').clamp(min=1)     # steps of the level below
-        plans, hops = {}, {}
-        for k in strides:
-            hops[k] = torch.div(units + k - 1, k, rounding_mode='floor').clamp(min=1)       # ceil(units / k)
+        hops = {k: torch.div(units + k - 1, k, rounding_mode='floor').clamp(min=1) for k in strides}   # ceil(units / k)
+
+        def plan(k):
             info = dict(info_dict)
             info['embed_0'] = obs[f'embed_{level}']
             info['action_cost_weight'] = cfg.action_cost_weight
@@ -278,9 +282,18 @@ class MultiStrideSolver(HierarchicalSolver):
             else:
                 info['goal_embed_0_in_upper_space'] = True
                 info['goal_step'] = hops[k].to(target.device)
-            res = self.level_solvers[KEY * level + k].solve(info_dict=info, planning_horizon=int(hops[k].max()),
-                                                            steps_taken=steps_taken, eval_budget=eval_budget)
-            plans[k] = res['predictions']['predicted_embed_0']       # [n, H + 1, D], cpu
+            with torch.enable_grad():                                # grad mode is per thread
+                res = self.level_solvers[KEY * level + k].solve(info_dict=info, planning_horizon=int(hops[k].max()),
+                                                                steps_taken=steps_taken, eval_budget=eval_budget)
+            return res['predictions']['predicted_embed_0']           # [n, H + 1, D], cpu
+
+        # The strides are independent until they are compared: each has its own solver, actions and generator,
+        # so planning them concurrently gives the same plans as one after another.
+        if self.parallel and len(strides) > 1:
+            with ThreadPoolExecutor(max_workers=len(strides)) as pool:
+                plans = dict(zip(strides, pool.map(plan, strides)))
+        else:
+            plans = {k: plan(k) for k in strides}
         return plans, hops, units
 
     def solve(self, info_dict, steps_taken, eval_budget):

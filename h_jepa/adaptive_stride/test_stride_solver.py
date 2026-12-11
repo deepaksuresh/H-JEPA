@@ -92,5 +92,39 @@ class ModelHeads(unittest.TestCase):
             load_stride_heads(None, m, 3, "model", [2, 4, 8], "cpu", 0)
 
 
+class ParallelPlanning(unittest.TestCase):
+    def test_parallel_equals_sequential(self):
+        import threading
+        import types
+
+        from adaptive_stride.stride_solver import KEY
+
+        class Solver:                                    # stands in for a GradientSolver: own generator, like the real one
+            def __init__(self, k):
+                self.k, self.gen, self.threads = k, torch.Generator().manual_seed(k), []
+            def solve(self, info_dict, planning_horizon, steps_taken, eval_budget):
+                self.threads.append(threading.get_ident())
+                assert torch.is_grad_enabled()
+                pred = torch.randn(len(info_dict["embed_0"]), planning_horizon + 1, 4, generator=self.gen) + self.k
+                return {"predictions": {"predicted_embed_0": pred}}
+
+        def run(parallel):
+            levels = [types.SimpleNamespace(temporal_stride=1), types.SimpleNamespace(temporal_stride=2)]
+            solvers = {KEY * 2 + k: Solver(k) for k in (2, 4, 8)}
+            s = MultiStrideSolver(solvers, levels, level_strides={2: [2, 4, 8]}, mode="agree", fixed={2: 2}, thresholds={}, parallel=parallel)
+            s._config = types.SimpleNamespace(level2=types.SimpleNamespace(action_cost_weight=0.0))
+            out = [s._plan(2, [2, 4, 8], torch.zeros(3, 1, 4), torch.full((3,), 24), {}, {"embed_2": torch.zeros(3, 1, 4)}, 0, 210) for _ in range(2)]
+            return out, {t for v in solvers.values() for t in v.threads}
+
+        (seq, seq_threads), (par, par_threads) = run(False), run(True)
+        for (p0, h0, u0), (p1, h1, u1) in zip(seq, par):
+            self.assertEqual(sorted(p0), sorted(p1))
+            for k in p0:
+                self.assertTrue(torch.equal(p0[k], p1[k])); self.assertTrue(torch.equal(h0[k], h1[k]))
+            self.assertTrue(torch.equal(u0, u1))
+        self.assertEqual(seq_threads, {threading.get_ident()})
+        self.assertNotIn(threading.get_ident(), par_threads)
+
+
 if __name__ == "__main__":
     unittest.main()

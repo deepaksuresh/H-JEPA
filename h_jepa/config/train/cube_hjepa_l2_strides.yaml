@@ -4,6 +4,7 @@
 # A Cube episode has 41 level-1 steps (201 environment steps at frameskip 5).
 defaults:
 - cube_hjepa_l2
+- hub: adastride
 - _self_
 output_model_name: cube_hjepa_l2_strides
 data:

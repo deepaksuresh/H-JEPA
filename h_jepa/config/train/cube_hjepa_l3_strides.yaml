@@ -5,6 +5,7 @@
 # frameskip 5), so level 3 uses stride 4: a stride-8 head there would need 49.
 defaults:
 - cube_hjepa_l3
+- hub: adastride
 - _self_
 output_model_name: cube_hjepa_l3_strides
 data:
