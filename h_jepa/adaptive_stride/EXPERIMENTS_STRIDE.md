@@ -49,6 +49,16 @@ Reading (no significance tests run on these cuts): on the plain models the origi
 sooner than the long-stride planners, which the full budget hides; the models trained with stride heads
 arrive later than the plain ones under every planner. Report this table with every new result.
 
+### Longer FourRoom routes: not possible, skipped (2026-12-15)
+
+The maze caps route length. With the repo's task generator (60 expert routes per setting): two room
+crossings give 42 to 96 steps (median 65), three crossings with a closed door give 74 to 125 (median 92).
+`--cross-n-rooms 2 --max-steps 110` and `--cross-n-rooms 3 --max-steps 150` accept nothing;
+`--cross-n-rooms 3 --max-steps 110` works. The longest route is about what the stride-2 planner already
+sees at 2 levels (120 steps), so FourRoom cannot test reach beyond the lookahead. Decision: no
+longer-route task sets here; use the arrival-time table on the published tasks, and test reach in a
+larger environment (AntMaze, stage 3). Not tried: giving both planners fewer planning hops.
+
 ## Planned
 
 Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate before it passes.
@@ -161,6 +171,7 @@ are added:
 
 ## Log
 
+- 2026-12-15 (evening): longer FourRoom routes scoped and dropped (the maze caps routes near 125 steps).
 - 2026-12-15 (later): arrival-time table added (`success_by_budget.py`); harder FourRoom task sets (longer
   routes, closed doors) to be generated with `scripts/generate_fourroom_eval_tasks.py` and evaluated.
 - 2026-12-15: seed 42 of 1a and 1b in from Ricardo (results above). Gate revised: compare the new models
