@@ -24,6 +24,31 @@ Two facts from D1 that shape everything below: a planning evaluation is not repr
 same command gave 9 and then 10 of 10), and the 2-level FourRoom baseline alone moved from 84% to 92%
 across seeds. Differences under about 13 points between two single 50-task runs are not evidence.
 
+## Reading results by arrival time
+
+The 50 published FourRoom tasks are all the same shape: a 76-step expert route across two rooms with no
+closed door, and a budget of 210 steps. Successful runs take 170 to 190 steps, so success at the full
+budget mostly records whether the agent arrived in the last fifth of it, and failures are spread over all
+tasks (in 15 runs no task failed in half of them). The stride-2 planner's lookahead at 2 levels (24 level-1
+steps, 120 environment steps) already covers the route. Re-cutting the same runs at tighter budgets
+(`python adaptive_stride/success_by_budget.py LABEL=RUN/metrics.yaml ...`) separates what ties at 210:
+
+| Success within | 140 | 160 | 180 | 210 | Tasks | Median steps |
+|---|---|---|---|---|---|---|
+| Plain 2-level, original planner (seeds 42-44) | 3% | 23% | 72% | 89% | 150 | 171 |
+| Plain 2-level, agreement | 1% | 18% | 58% | 93% | 150 | 178 |
+| Plain 2-level, fixed 8 | 1% | 7% | 60% | 92% | 150 | 178 |
+| Stride model 2-level, original (seed 42) | 4% | 6% | 20% | 52% | 50 | 187 |
+| Stride model 2-level, agreement | 4% | 10% | 18% | 80% | 50 | 190 |
+| Stride model 2-level, fixed 8 | 4% | 6% | 20% | 82% | 50 | 192 |
+| Stride model 3-level, original (seed 42) | 12% | 26% | 44% | 78% | 50 | 175 |
+| Stride model 3-level, agreement | 6% | 14% | 44% | 86% | 50 | 179 |
+| Stride model 3-level, fixed 8 | 2% | 4% | 24% | 80% | 50 | 188 |
+
+Reading (no significance tests run on these cuts): on the plain models the original planner arrives
+sooner than the long-stride planners, which the full budget hides; the models trained with stride heads
+arrive later than the plain ones under every planner. Report this table with every new result.
+
 ## Planned
 
 Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate before it passes.
@@ -136,6 +161,8 @@ are added:
 
 ## Log
 
+- 2026-12-15 (later): arrival-time table added (`success_by_budget.py`); harder FourRoom task sets (longer
+  routes, closed doors) to be generated with `scripts/generate_fourroom_eval_tasks.py` and evaluated.
 - 2026-12-15: seed 42 of 1a and 1b in from Ricardo (results above). Gate revised: compare the new models
   with the agreement planner against H-JEPA as published, not the original planner on the new models.
 - 2026-12-12 (later): open question on the agreement thresholds recorded above.

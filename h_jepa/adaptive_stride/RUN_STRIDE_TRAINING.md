@@ -176,6 +176,10 @@ Two cautions when reading a new number against these:
   On 50 tasks, differences below about 13 points between two single runs should not be read as real;
   repeat the evaluation or use more seeds.
 - **FourRoom has little headroom,** above all at 3 levels.
+- **Success at the full budget hides arrival time.** Most successes arrive in the last fifth of the
+  210-step budget, so also compare success within tighter budgets, from the same runs:
+  `python adaptive_stride/success_by_budget.py NAME=$RUN/agree/metrics.yaml NAME2=...` (table for the
+  existing runs in `EXPERIMENTS_STRIDE.md`).
 
 ## Please send back
 

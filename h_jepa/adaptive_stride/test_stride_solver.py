@@ -178,5 +178,14 @@ class LazyPlanning(unittest.TestCase):
         self.check({8: [2.0, 9.0, 9.0], 4: [1.0, 2.0, 7.0], 2: [9.0, 1.0, 1.0]}, [8, 4, 2], {2: 1, 4: 1, 8: 1})
 
 
+class SuccessByBudget(unittest.TestCase):
+    def test_table(self):
+        from adaptive_stride.success_by_budget import table
+
+        out = table({"a": [100.0, 150.0, 200.0, float("inf")], "none": [float("inf")]}, [120, 160, 210])
+        self.assertEqual(out["a"], ([25.0, 50.0, 75.0], 100.0, 150.0))
+        self.assertEqual(out["none"], ([0.0, 0.0, 0.0], None, None))
+
+
 if __name__ == "__main__":
     unittest.main()
