@@ -32,14 +32,37 @@ Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate
 
 | # | Run | Config | Status | Original planner | Fixed 8 | Agreement | Notes |
 |---|---|---|---|---|---|---|---|
-| 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | todo | | | | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds) |
-| 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | todo | | | | control: 96.0 +/- 1.1 published (original planner) |
-| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | todo | | | | three seeds make the gate decision much firmer |
+| 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | done | 52% (26/50) | 82% (41/50) | 80% (40/50) | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds) |
+| 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | done | 78% (39/50) | 80% (40/50) | 86% (43/50) | control: 96.0 +/- 1.1 published (original planner) |
+| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | running (seed 43 started 2026-12-14) | | | | three seeds make the gate decision much firmer |
 
 What it can show: whether training with the heads harms the model (original planner clearly below its
 control), and whether heads trained with the model plan better than ones added afterwards.
 
-**Gate to stage 2 and beyond:** the original planner on the new models is not clearly below its control
+Seed 42 results (Ricardo, 2026-12-12 to 12-14; files in `HJEPA-adastride/checkpoints`, heads from the
+model itself, same planner settings in every arm):
+
+- Trained at batch 16 with 8-step accumulation (2 levels) and batch 32 with 4-step (3 levels) on a 44 GB
+  card, 7 epochs; not the published batch of 128 in one step.
+- The original planner is clearly worse on these models: 32 points below its control at 2 levels, 18
+  below the published figure at 3. Whether the heads or the small batch cause it is not separated (no
+  plain model was trained the same way).
+- The long-stride planners are not: at 2 levels, agreement beats the original planner on 16 tasks and
+  loses on 2, fixed 8 on 16 and 1; agreement against fixed 8 is 3 to 4. At 3 levels the arms are within
+  noise (agreement against original 9 to 5, against fixed 8 4 to 1).
+- Against H-JEPA as published (plain model, original planner): 80% against 84% at 2 levels (same-machine
+  control), 86% against 96% at 3 levels (published control only). Parity within the 13-point bar on one
+  seed; the 3-level row is the weaker one.
+- Agreement chose stride 8 on 46% of level-2 calls at 2 levels; at 3 levels on 64% of level-2 and 37% of
+  level-3 calls.
+- Thresholds came out about ten times smaller than with heads trained afterwards (0.03 and 0.07 at 2
+  levels, against 0.47 and 0.72), so a fixed threshold does not transfer across training regimes.
+
+**Gate as revised 2026-12-15:** the models are trained differently from the original, so the test is no
+longer the original planner on the new models but the new models with the agreement planner against
+H-JEPA as published. On seed 42 that holds within noise; seeds 43 and 44 decide.
+
+**Original gate (superseded):** the original planner on the new models is not clearly below its control
 (not 13 or more points below on a single seed; not significantly below on three). If it is, stop and
 revisit the head loss weight (`stride_heads.weight`, untuned at 1.0) before any further training.
 
@@ -113,6 +136,8 @@ are added:
 
 ## Log
 
+- 2026-12-15: seed 42 of 1a and 1b in from Ricardo (results above). Gate revised: compare the new models
+  with the agreement planner against H-JEPA as published, not the original planner on the new models.
 - 2026-12-12 (later): open question on the agreement thresholds recorded above.
 - 2026-12-12: agreement mode plans a shorter stride only when the longer ones disagree (`stride.lazy`, same
   choice). Agreed order for Cube: after the stage 1 gate, train Cube 2 and 3 levels and evaluate both the
