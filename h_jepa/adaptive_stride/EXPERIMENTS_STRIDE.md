@@ -34,7 +34,7 @@ Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate
 |---|---|---|---|---|---|---|---|
 | 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | **done** (seed 42 only) | **52.0** | **82.0** | **80.0** | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds). Trained at the published 128 clips/update (16x8), 37,779 updates, 7 epochs, 12 h 13 min, 40.1 GiB peak, no OOM. **Original planner clearly below its control**: 52.0 vs 86.0 on the same 50 tasks of the seed-42 no-heads run on disk (paired exact McNemar p = 0.0023; control-only 23, ours-only 6), and 52.0 vs the run sheet's 84 (-32 points = 4.5 SD). Fixed 8 and agreement both recover it: +30 over original (p = 0.00028) and +28 (p = 0.0013), and 82.0 / 80.0 are within noise of the control's 86.0. `rec` 50.0 on its own 10 tasks. Bundle `outbox/stride_training/l2_seed42/`: config.yaml, curves incl. the stride4/stride8 losses, metrics.yaml + stride_log + per-task chunks for every eval. |
 | 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | **done** (seed 42 only) | **78.0** | **80.0** | **86.0** | control: 96.0 +/- 1.1 published (original planner). Trained at 128 clips/update (32x4), 21,412 updates, 7 epochs, 9 h 38 min, 26.1 GiB peak, no OOM. Original 78.0 is 18 points below the published 96.0 (-3.0 SD), but no pair of planners differs on these 50 tasks (exact paired p = 1.000, 0.424, 0.375), so the planner comparison at 3 levels is undecided on one seed. `rec` 90.0 on its own 10 tasks. No no-heads 3-level run is on disk here, so this level has no paired control. Bundle `outbox/stride_training/l3_seed42/`. |
-| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | todo | | | | three seeds make the gate decision much firmer, and it is now the priority: 1a's paired p = 0.0023 on one seed says "harmed", 1b says nothing on its own, and the gate's own rule is three seeds before the conclusion. Measured cost per extra seed: ~12 h 15 min (2 levels) + ~9 h 40 min (3 levels) of training plus ~1 h 20 min of evals each. |
+| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | **running** (seed 43 submitted 2026-12-14, 44 behind it) | | | | three seeds make the gate decision much firmer, and it is now the priority: 1a's paired p = 0.0023 on one seed says "harmed", 1b says nothing on its own, and the gate's own rule is three seeds before the conclusion. Measured cost per extra seed: ~12 h 15 min (2 levels) + ~9 h 40 min (3 levels) of training plus ~1 h 20 min of evals each. |
 
 What it can show: whether training with the heads harms the model (original planner clearly below its
 control), and whether heads trained with the model plan better than ones added afterwards.
@@ -52,6 +52,23 @@ predictor while the long-stride heads are good, which is what the planner result
 model and long strides hide it - so the recommendation is 1c before anything beyond stage 1, and a weight below 1.0 if the
 deficit repeats at seeds 43 and 44. For anyone comparing columns across levels: `rec` evaluates 10 tasks, not 50, and the
 episode lists in `metrics.yaml` carry no task ids, so use the per-task chunk JSONs for paired tests.
+
+**One deviation the 2026-12-12 runs did have, stated precisely because it is the one thing this sheet says accumulation
+cannot equalise.** Both runs kept the published **128 clips per optimizer update** - so the update count and the learning-rate
+horizon match the sheet (37,779 updates at 2 levels, 21,413 at 3, not the doubled schedule that lowering `loader.batch_size`
+alone would have caused). But the update was assembled from micro-batches, `16 x 8` at 2 levels and `32 x 4` at 3, and SIGReg's
+statistics are computed per micro-batch; the no-heads control that 52.0 was compared against trained 128 clips in one backward.
+That is the sheet's own caveat ("SIGReg is then computed on 64 clips at a time, which differs from the published run") one step
+further down, and it means the paired test holds the *schedule* fixed while changing the *granularity of the spread
+regulariser* - so the level-2 deficit could in principle be that effect rather than the heads. What argues against it: the same
+weights scored 82.0 under fixed-8 and 80.0 under agreement planning on those same 50 tasks, inside the control's range, so the
+value function those planners read is not globally worse - the loss is concentrated in the decisions where the trained stride-2
+head is consulted. Whether the two can be separated at all here is a memory question, not a willingness one: the sheet
+extrapolates about 74 GB for a 128-clip backward at 2 levels, which a 95 GiB card should hold, while this cluster's own sizing
+ladder measured 49 GiB *reserved* at 64 clips and stopped there (activation memory grows super-linearly in clips in flight, so
+128 projects nearer 94 GiB). A `BATCH=128 ACCUM=1` attempt on a 6000-96 is therefore the single run that would settle both the
+deficit's cause and whether the published configuration is reachable here; a 300-step memory probe is queued to find out the
+second part cheaply. Seeds 43 and 44 will land on whatever card they get and record their micro-batch again in `.stride_batch`.
 
 ### Stage 2: FourRoom, 4 levels
 
@@ -104,6 +121,18 @@ environment), and train Experiment 1 predictors or use the checkpoint's own head
 
 ## Log
 
+- 2026-12-14: row 1c started - seeds 43 and 44 of both configs, one seed at a time so the stride experiments never
+  hold more than two GPUs while other work is queued; seed 43's level-3 run is training at 32 x 4 = 128 clips/update
+  on a 44 GiB card, its level-2 run is racing for one. The controls needed for the gate already exist on disk for
+  these seeds: the published no-heads 2-level runs score **86.0 / 96.0 / 90.0** original at seeds 42 / 43 / 44 on the
+  same 50 tasks, so each new seed gets an exact paired test rather than a comparison against a pooled mean - and
+  that 10-point spread in the control alone is the clearest argument for why single-seed gaps under ~13 points were
+  never going to settle anything. One harness correction worth recording: the trainer compared each run against a
+  3-level "reference batch" of 32 clips/update, taken from the run sheet's *wall-clock measurement* batch rather
+  than its published `loader.batch_size: 128`, and so printed `DEVIATION: 128 clips per update instead of 32` on
+  every correct 3-level run. The reference is 128 at both depths; nothing in the shipped bundles was affected,
+  because they read the size from `.stride_batch`, but any deviation claim sourced from a 3-level job log before
+  this date should be re-checked.
 - 2026-12-12: stage 1 trained and evaluated at seed 42 (2 and 3 levels, both to 7 epochs at the published 128 clips/update; no OOM and no batch-size fallback). Rows 1a/1b filled and the gate above written: the original planner is significantly below its paired no-heads control at 2 levels, fixed-8 and agreement are not. Evals used the stride eval harness (50 tasks, 6 shards); the send-back bundles include per-task chunk JSONs so the paired numbers can be recomputed independently.
 - 2026-12-11 (later): the planner plans a level's strides concurrently (`stride.parallel`, same results);
   the stride configs push finished runs to `HJEPA-adastride/checkpoints` (`hub.py`). One shared predictor
