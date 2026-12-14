@@ -26,8 +26,8 @@ across seeds. Differences under about 13 points between two single 50-task runs 
 
 ## Reading results by arrival time
 
-The 50 published FourRoom tasks are all the same shape: a 76-step expert route across two rooms with no
-closed door, and a budget of 210 steps. Successful runs take 170 to 190 steps, so success at the full
+The 50 published FourRoom tasks are all the same shape: a 76-step expert route with two room crossings
+(36 of the 50 have one door closed), and a budget of 210 steps. Successful runs take 170 to 190 steps, so success at the full
 budget mostly records whether the agent arrived in the last fifth of it, and failures are spread over all
 tasks (in 15 runs no task failed in half of them). The stride-2 planner's lookahead at 2 levels (24 level-1
 steps, 120 environment steps) already covers the route. Re-cutting the same runs at tighter budgets
