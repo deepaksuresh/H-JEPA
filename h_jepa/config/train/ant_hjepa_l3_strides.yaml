@@ -1,0 +1,24 @@
+# Visual AntMaze: ant_hjepa_l3 with stride heads on levels 2 and 3 (see adaptive_stride/README_STRIDE_TRAINING.md).
+# A stride-k head needs history_size * k / stride + 1 level steps, set below as the level's num_steps.
+# Level 2: 13 level-2 steps = 25 level-1 steps. Level 3: 13 level-3 steps = 25 level-2 steps = 49 level-1 steps.
+# Clip: 49 level-1 steps (ant_hjepa_l3: 13). An AntMaze episode has 81 level-1 steps (402 environment steps at
+# frameskip 5), so 49 fits and stride 8 stays available at level 3 - unlike Cube, whose episodes end at 41.
+defaults:
+- ant_hjepa_l3
+- hub: adastride
+- _self_
+output_model_name: ant_hjepa_l3_strides
+data:
+  dataset:
+    level2:
+      num_steps: ${eval:'${level2.wm.history_size} * max(${level2.stride_heads.strides}) // ${level2.stride} + 1'}
+    level3:
+      num_steps: ${eval:'${level3.wm.history_size} * max(${level3.stride_heads.strides}) // ${level3.stride} + 1'}
+level2:
+  stride_heads:
+    strides: [4, 8]
+    weight: 1.0
+level3:
+  stride_heads:
+    strides: [4, 8]
+    weight: 1.0

@@ -80,19 +80,42 @@ Low priority: the published 4-level model is below the 3-level one in every envi
 
 ### Stage 3: the other environments, all depths
 
-Order: AntMaze and Push-T first, since their published tasks are long enough for the planner to use
-strides of 4 and 8 (18- and 16-step upper lookaheads); then Cube.
+The plan used to read "AntMaze and Push-T first, then Cube", which assumed Stage 1 came back clean. It did
+not: with the heads trained jointly at weight 1.0, the original planner scored **52.0 at seed 42 against that
+model's own 86.0 control** and **44.0 at seed 43 against 96.0** (row 1a/1b), and `fixed8` and `agree` did not
+recover it (56.0 / 50.0 at seed 43). So the first stage-3 job is not "does this transfer" but "is the joint
+training itself the problem" -- and that question is asked on the cheapest environment that can answer it.
 
 | # | Run | Config | Status | Result | Notes |
 |---|---|---|---|---|---|
-| 3a | AntMaze, 2 / 3 / 4 levels | to write | todo | | published: 39.3 / 73.3 / 63.3; level 1 uses proprio (accepted by the head checks) |
-| 3b | Push-T, 2 / 3 / 4 levels | to write | todo | | published: 45.3 / 17.3 / 0.7 |
-| 3c | Cube, 2 levels, existing data and task | `cube_hjepa_l2_strides` | todo | | published: 47.3 +/- 2.7. The published task is 4 level-1 steps long, so only the original planner can be evaluated: this run tests harm, not long strides |
-| 3d | Cube, 3 levels | `cube_hjepa_l3_strides` | todo | | after 3c and after the task is changed (stage 4) |
+| 3a | Cube, 2 levels, stride-head weight sweep: 1.0 / 0.25 / 0.1 | `cube_hjepa_l2_strides` (+ `WEIGHT=0.25`, `WEIGHT=0.1`) | running (jobs 56243-56248, besteffort a40-48 / l40-48 / a100-80 racers, 2026-12-15) | | 8 epochs x 1,728 updates = 13,824 updates, batch 16 x 8 accumulation = the published 128 clips per update. Controls on these exact 50 tasks: 64.0 / 34.0 / 40.0 at seeds 42 / 43 / 44 (paper 47.3 +/- 2.7), so a single-arm gap under ~13 points is noise. A stride head regresses states 4x and 8x horizon through a predictor trained for 2x, so at weight 1.0 off-manifold error goes into the shared encoder as if it were the objective; 0.25 and 0.1 test whether that is what sank FourRoom |
+| 3b | AntMaze, 2 / 3 / 4 levels | `ant_hjepa_l2_strides`, `ant_hjepa_l3_strides`, `ant_hjepa_l4_strides` | queued behind 3a | | published: 39.3 / 73.3 / 63.3; level 1 uses proprio (accepted by the head checks). Written as the published `ant_hjepa_l{2,3}` configs plus `strides: [4, 8]` on every upper level. Its task plans 9 upper steps at stride 2 = 18 level-1 steps, so unlike Cube, `fixed8` and `agree` are real evaluations there. Its schedule is 5 epochs x 25,000 episodes (402 steps) = 271k updates at 2 levels, 154k at 3 |
+| 3c | Push-T, 2 / 3 / 4 levels | to write | todo | | published: 45.3 / 17.3 / 0.7 |
+| 3d | Cube, 3 levels | `cube_hjepa_l3_strides` | todo | | after 3a and after the task is changed (stage 4) |
 
-Before any stage-3 run: write the missing configs (which strides fit depends on each dataset's episode
-length), smoke-test each config on that environment's real data on a GPU (memory differs per
-environment), and train Experiment 1 predictors or use the checkpoint's own heads for the planner.
+Done before submitting: the configs compose (`--cfg job --resolve`), the level-2 clip arithmetic gives
+`num_steps: 13` as expected, the Cube evaluation trajectories are staged and sha256-verified, and the
+`ENV=cube` / `ENV=ant` GPU smokes trained 60 updates and wrote checkpoints (jobs 56236, 56237).
+
+**Cube and AntMaze evaluations need the mesa container, and that changed where their numbers come from.**
+`import mujoco` asks for an EGL implementation and the cluster image is a CUDA-only driver install with no
+libEGL/libGL/libglvnd, so a bare eval dies in `mujoco/egl/egl_ext.py` with `PLATFORM.EGL is None` (measured on
+node08 for both environments, jobs 56257/56258). This is why the published ant and cube evals were run through
+`experiments/ant_eval_container.sbatch`. Consequences, both implemented: `run_stride_train.sbatch` now turns
+`planning_eval.enabled=false` for any `ENV` but FourRoom -- otherwise the last minutes of a 15 h run throw an
+ImportError -- and `run_stride_eval.sbatch` grew an `orig` mode (the original planner, no `+stride.*` keys at
+all) and runs Cube and AntMaze through `apptainer exec --nv ~/dev/tutorials/jsalt.sif` by default, with
+`CONTAINER=`/`SIF=` as the overrides. Verified end to end on the Cube control checkpoint: 2 tasks inside the
+container, `eval rc=0`, `metrics.yaml` written (job 56261). Cost is not the problem either way -- the control
+evals on disk say Cube's 50 tasks take 544 s and AntMaze's take 8,048 s.
+
+What has NOT been measured is per-environment memory: the batch tiers in `run_stride_train.sbatch` are
+FourRoom's plateaus, which fit Cube (also 224x224) and under-sell AntMaze (64x64), so an AntMaze run may use a
+smaller micro-batch than its card could hold -- slower, not wrong.
+
+`ENV=` and `WEIGHT=` are described in `RUN_STRIDE_TRAINING.md` section 6. The sweep pins `MAX_BATCH=16` so
+every arm trains the same number of clips per SIGReg term whichever card it lands on; a pin of `BATCH=16`
+alone would be honoured on a 24 GiB card and OOM there, which is the difference the ceiling encodes.
 
 ### Stage 4: Cube with real pick-and-place tasks
 

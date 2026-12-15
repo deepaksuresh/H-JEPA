@@ -154,6 +154,57 @@ python eval.py $C output.dir=agree +stride.mode=agree +stride.thresholds=$RUN/th
 At 3 levels a level-3 stride is counted in level-2 steps (stride 8 = 16 level-1 steps), and whatever
 level 3 chooses, level 2 then chooses its own stride to reach that subgoal.
 
+## 6. Cube and AntMaze, and the stride-head loss weight
+
+The same three configs exist for the other two environments (`cube_hjepa_l{2,3}_strides`,
+`ant_hjepa_l{2,3,4}_strides`; AntMaze's are `[4, 8]` on every upper level, built on the published
+`ant_hjepa_l{2,3}` configs exactly as FourRoom's were built on `fourroom_hjepa_l{2,3}`), so the plain commands
+are the same with a different config name:
+
+```bash
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42       # 8 epochs
+python main_hjepa.py --config-name ant_hjepa_l2_strides seed=42        # 5 epochs, 25k episodes
+```
+
+`stride_heads.weight` is the one knob the stage-3 plan asks for that no config already sets, and it is worth
+sweeping before believing a stride result. A stride head scores states at 4x and 8x horizon through a
+predictor trained for 2x, so its regression targets leave the encoder's own manifold further than the native
+head's do; at weight 1.0 that error is backpropagated into the shared representation as though it were the
+main objective. The published runs all used 1.0, so a model that gets *worse* than its control under the
+original planner says nothing about whether the heads can select strides. Lower it and re-run:
+
+```bash
+# level 2 of Cube, three weights, each its own run directory and Hub path
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42        # weight 1.0, the published value
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 \
+       +level2.stride_heads.weight=0.25
+```
+
+Three environment-specific cautions, none of them about the model:
+
+- **Cube and AntMaze can only be *evaluated* inside a container that carries an OpenGL stack.** They are
+  OGBench MuJoCo environments, and `import mujoco` needs an EGL implementation; the cluster's image has a
+  CUDA-only driver install with no libEGL/libGL, so a bare eval dies in `mujoco/egl/egl_ext.py` with
+  `PLATFORM.EGL is None` (same on every node, and the reason `experiments/ant_eval_container.sbatch` exists).
+  Two consequences: the training wrapper passes `planning_eval.enabled=false` for these two environments --
+  `main_hjepa.py`'s end-of-training eval builds an environment and would throw in the last minutes of a long
+  run -- and `run_stride_eval.sbatch` wraps its evals in `apptainer exec --nv ~/dev/tutorials/jsalt.sif`
+  (`CONTAINER=1` by default for cube/ant, `CONTAINER=0` for FourRoom, which renders without MuJoCo). So for
+  Cube and AntMaze the original-planner number comes from the new `orig` mode of the eval job, not from
+  `planning_eval/` the way FourRoom's does:
+  ```bash
+  ENV=cube LEVEL=2 MODES=orig sbatch -J cube-l2-orig experiments/stride_training/run_stride_eval.sbatch
+  ```
+  It is cheap: the published controls on disk took 544 s for Cube's 50 tasks and 8,048 s for AntMaze's.
+- **Cube's published task is too short to use a long stride.** `cube_l{2,3}.yaml` plans 2 upper steps at stride
+  2, which is 4 level-1 steps of lookahead, so `+stride.fixed=8` degenerates to the original planner and
+  `agree` has only one hop of long stride to test. What Cube can measure is harm, which is why its default
+  `MODES` is just `orig`. Judging Cube strides needs stage 4's longer pick-and-place task.
+- **AntMaze can show long strides.** `ant_l2.yaml` plans 9 upper steps at stride 2 = 18 level-1 steps, so a
+  stride-8 plan fits in one upper step and fixed-8/agree are real evaluations there; `ant_l3.yaml` plans 5
+  level-2 steps = 20 level-1 steps. AntMaze's controls vary by 26 points across seeds, so treat a single-run
+  difference under ~30 points as noise.
+
 ## Compare with
 
 FourRoom, the 50 published tasks, planning success. Existing models, nothing trained with heads:
