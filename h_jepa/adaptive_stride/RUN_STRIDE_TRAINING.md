@@ -180,6 +180,15 @@ python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 \
        +level2.stride_heads.weight=0.25
 ```
 
+**A weight arm needs its own `output_model_name`.** The run directory is `ckpts/${env}/${output_model_name}/seed${seed}`
+(`cube.yaml:64`), so a bare `+level2.stride_heads.weight=0.25` writes into the *unweighted* config's directory.
+That happened here on 2026-12-15: the w025 arm (job 56267, node01) and the w100 arm (job 56265, node16) both
+trained into `data/ckpts/cube/cube_hjepa_l2_strides/seed42` for 33 minutes; the directory's `config.yaml` flipped
+to weight 0.25, its `lightning_resume/last.ckpt` was written by both processes, and the wrapper's lock did not
+catch it because the lock key is `$MODEL-seed$SEED`, derived from the `_w025` suffix the trainer never received.
+Both arms were cancelled and restarted from clean directories with `output_model_name=$MODEL` (which the
+training wrapper now always passes). If you drive an arm by hand, name the directory yourself.
+
 Three environment-specific cautions, none of them about the model:
 
 - **Cube and AntMaze can only be *evaluated* inside a container that carries an OpenGL stack.** They are
