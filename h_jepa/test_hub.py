@@ -51,7 +51,8 @@ def make_run(root):
     run = Path(root) / "seed42"
     for rel in (f"{NAME}_object.ckpt", f"{NAME}_epoch_1_object.ckpt", f"{NAME}_epoch_2_object.ckpt", f"{NAME}_epoch_10_object.ckpt",
                 "normalizer.pt", "lightning_resume/last.ckpt", "hydra/main.log", "planning_eval/epoch_0007/metrics.yaml",
-                "planning_eval/epoch_0007/video.mp4", "final_probing_decoding_eval/results.json"):
+                "planning_eval/epoch_0007/video.mp4", "final_probing_decoding_eval/results.json",
+                "orig/metrics.yaml"):
         (run / rel).parent.mkdir(parents=True, exist_ok=True)
         (run / rel).write_text("x")
     OmegaConf.save(OmegaConf.create({"output_model_name": NAME, "seed": 42, "hub": {
@@ -60,7 +61,7 @@ def make_run(root):
     return run
 
 
-SMALL = ["normalizer.pt", "config.yaml", "README.md", "planning_eval/epoch_0007/metrics.yaml", "final_probing_decoding_eval/results.json"]
+SMALL = ["normalizer.pt", "config.yaml", "README.md", "planning_eval/epoch_0007/metrics.yaml", "final_probing_decoding_eval/results.json", "orig/metrics.yaml"]
 
 
 class Hub(unittest.TestCase):

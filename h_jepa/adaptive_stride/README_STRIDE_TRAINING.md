@@ -11,8 +11,11 @@ predictor, built with the level's own architecture and `wm.history_size`, and is
 forcing like the level's predictor: from the states z(t), z(t+k), z(t+2k) and, per hop, the k action
 embeddings of the level below pooled by the head's action encoder, it predicts z(t+k), z(t+2k), z(t+3k).
 The loss is the mean squared error against the level's encoded states (not detached unless
-`wm.detach_pred_target` is set), so its gradient reaches this level's encoder and the encoders below.
-The encoders, each level's own predictor, SIGReg and the main loss are unchanged, and a config without
+`wm.detach_pred_target` is set), so by default its gradient reaches this level's encoder and the encoders
+below. Setting `stride_heads.detach_encoder: true` detaches the state embeddings and lower-level action
+tokens fed to the heads (and the head's target), so the head loss trains only each head's own action
+encoder, action embed and predictor; the backbone encoders receive no gradient from the heads. The
+encoders, each level's own predictor, SIGReg and the main loss are unchanged, and a config without
 `stride_heads` trains exactly as before.
 
 All of a level's heads are trained in the same step as the model: their losses are computed on the same
@@ -29,6 +32,7 @@ level2:
   stride_heads:
     strides: [4, 8]   # in steps of the level below; multiples of the level's stride
     weight: 1.0       # split evenly over the level's heads and added to the level's loss
+    detach_encoder: false  # true = head losses train only the head modules (frozen-encoder heads)
 ```
 
 Each head's loss is logged as `stride<k>_loss_level<L>` (unweighted). The heads are part of the level's
@@ -85,8 +89,9 @@ level 3 (49 level-1 steps); `cube_hjepa_l3_strides` uses stride 4 there.
 
 The published Cube planning task (`config/eval/cube_l2.yaml`) is 4 level-1 steps long with a 4-step upper
 lookahead, so the planner cannot use strides of 4 or 8 on it; evaluating these heads in planning needs a
-longer Cube task. The Cube configs were checked for construction and a forward/backward pass on synthetic
-inputs only (the Cube data was not used).
+longer Cube task (Stage 4 in `EXPERIMENTS_STRIDE.md`). The Cube level-2 stride configs were later trained
+on Cube data for the Stage 3 weight sweep; see `EXPERIMENTS_STRIDE.md` row 3a for results and the failed
+gate.
 
 Episodes shorter than the clip are not used. Each level's own loss still uses a random crop of
 `history_size + rollout_n` steps of the clip, as before. The level-1 encoder runs only on the frames some
@@ -124,28 +129,46 @@ history 3 sees that case as the first position of its history.
 ## What was checked, and what was not
 
 Checked on a laptop CPU with the FourRoom validation file, batches of 2 clips and randomly initialised
-models (`python -m unittest adaptive_stride.test_stride_heads adaptive_stride.test_stride_solver` for the
-unit tests):
+models (`python -m unittest adaptive_stride.test_stride_heads adaptive_stride.test_stride_solver`, plus
+`python -m unittest test_probing_eval_data` from `h_jepa/`):
 
 - without `stride_heads`, `fourroom_hjepa_l2` gives bit-identical initial weights, losses and gradients
   before and after the change, on a fixed seed and batch;
-- the three example configs build, every head's loss is finite and decreases over 50 steps on one
-  repeated batch, and the head losses alone give gradients in the level's encoder and the encoders below;
+- the example configs build, every head's loss is finite and decreases over 50 steps on one repeated
+  batch, and the head losses alone give gradients in the level's encoder and the encoders below;
 - the sparse level-1 encoding gives the same head inputs as encoding every frame;
 - strides `[4]` alone work; a stride that is not a multiple of the level's stride and a clip that is too
   short are rejected with the errors above; a forward and backward pass runs with the Push-T, AntMaze and
   Cube configs on random tensors of their shapes;
+- `detach_encoder` config validation works, and with `detach_encoder: true` the head modules receive
+  nonzero gradients from the head loss while the upper-level encoder and lower-level action encoder get
+  none; without it both get nonzero gradients;
 - `main_hjepa.py` runs 4 training steps and 1 validation step with `fourroom_hjepa_l2_strides` (CPU,
   32-bit precision) and saves the checkpoint;
 - a saved checkpoint with heads loads in the original planner and in the multi-stride planner with
   `stride.heads.level<L>=model`, and each completes one planning call on real frames (2, 3 and 4
-  levels; no environment was run).
+  levels; no environment was run);
+- the probing-eval DataLoader fix: `_loader_cfg` selects `spawn` when `num_workers > 0`,
+  `ColumnTransform` is picklable and reproduces normalization, and `HDF5Dataset` pickles without its open
+  h5 handle and reopens on access; a local spawn DataLoader smoke on `cube_single_expert_val` (2 workers,
+  two batches of 128) passed.
 
-Not checked: no full training was run, so there are no trained heads, no planning results and no
-measurement of the effect on the model's own losses or planning success. The loss weight (1.0) is
-untuned. On a GPU, `fourroom_hjepa_l2_strides` (batch 32 and 64) and `fourroom_hjepa_l3_strides` (batch
-32) ran 60 training steps under the published settings (bf16-mixed, 12 workers), and gradient accumulation
-ran for 40 steps; multiple devices, resuming a run, the Cube configs on Cube data, and closed-loop
-evaluation of a model with heads in the environment were not run. On one repeated batch
-all losses fall quickly whatever the quality of the representation, so the decreasing losses show only
-that the optimisation is wired correctly.
+Trained and evaluated: the Cube level-2 stride arms at weights 1.0 / 0.25 / 0.1 (seed 42) trained for 8
+epochs to final checkpoints and scored **2.0 / 2.0 / 12.0 %** with the original planner against the
+64.0 % seed-42 control (Stage 3 row 3a; all three final runs and `orig/metrics.yaml` are on
+`HJEPA-adastride/checkpoints`, and the gate kept AntMaze blocked). The FourRoom Stage 1 l2/l3 seed-42 runs
+were trained and evaluated as recorded in rows 1a/1b. See `EXPERIMENTS_STRIDE.md` for all numbers, gate
+decisions and the Hub URLs.
+
+Not checked yet:
+
+- the detached/frozen-encoder option (`detach_encoder: true`) is unit-tested only; it has not been
+  GPU-smoke-tested or trained;
+- the end-of-training final probing/decoding eval has not been rerun on a GPU checkpoint after the spawn
+  fix, so the three completed Cube runs have no `final_probing_decoding_eval/` results;
+- AntMaze stride runs were not started (failed gate; keep the published 5-epoch recipe if ever started);
+- Cube stride 4/8 planning cannot be judged on the published short task; the Stage 4 longer
+  pick-and-place task is not built yet;
+- multiple devices were not checked, and closed-loop stride planning with trained heads has been run on
+  FourRoom only. On one repeated batch all losses fall quickly whatever the quality of the
+  representation, so decreasing losses show only that the optimisation is wired correctly.

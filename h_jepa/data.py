@@ -11,13 +11,35 @@ IMAGENET_STATS = dict(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 
 
 class ColumnTransform:
-    """Apply `fn` to `sample[source]` and store the result in `sample[target]`."""
+    """Apply `fn`, or z-score with `mean`/`std`, to `sample[source]` and store it in `sample[target]`.
 
-    def __init__(self, fn, source: str, target: str):
+    The z-score form stores only tensors, so it is picklable for spawned DataLoader workers.
+    """
+
+    def __init__(
+        self,
+        fn=None,
+        source: str | None = None,
+        target: str | None = None,
+        *,
+        mean=None,
+        std=None,
+        fill_nan: bool = True,
+    ):
+        if fn is None and (mean is None or std is None):
+            raise ValueError("ColumnTransform needs fn or mean and std.")
         self.fn, self.source, self.target = fn, source, target
+        self.mean, self.std, self.fill_nan = mean, std, fill_nan
 
     def __call__(self, sample: dict) -> dict:
-        sample[self.target] = self.fn(sample[self.source])
+        if self.fn is not None:
+            out = self.fn(sample[self.source])
+        else:
+            out = (sample[self.source] - self.mean) / self.std
+            if self.fill_nan:
+                out = torch.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+            out = out.float()
+        sample[self.target] = out
         return sample
 
 
@@ -113,13 +135,7 @@ def get_column_normalizer(dataset, source: str, target: str):
         mean = data.mean(0, keepdim=True).clone()
         std = data.std(0, keepdim=True).clone()
 
-    def norm_fn(x):
-        x = (x - mean) / std
-        return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).float()
-
-    normalizer = ColumnTransform(norm_fn, source=source, target=target)
-
-    return normalizer
+    return ColumnTransform(source=source, target=target, mean=mean, std=std)
 
 
 def get_column_normalizer_from_artifact(
@@ -142,13 +158,9 @@ def get_column_normalizer_from_artifact(
     mean = torch.from_numpy(np.asarray(col_stats["mean"])).float()
     std = torch.from_numpy(np.asarray(col_stats["std"])).float()
 
-    def norm_fn(x):
-        x = (x - mean) / std
-        if fill_nan:
-            x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-        return x.float()
-
-    return ColumnTransform(norm_fn, source=source, target=target)
+    return ColumnTransform(
+        source=source, target=target, mean=mean, std=std, fill_nan=fill_nan
+    )
 
 
 def normalizer_columns_from_dataset_cfg(dataset_cfg) -> list[str]:

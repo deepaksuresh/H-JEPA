@@ -163,6 +163,7 @@ class JEPA(nn.Module):
         temporal_window_size: int = 1,
         target_length: int | None = None,
         stride_heads: dict | None = None,
+        stride_detach_encoder: bool = False,
     ):
         super().__init__()
 
@@ -176,6 +177,9 @@ class JEPA(nn.Module):
         self.target_length = None if target_length is None else int(target_length)
         # Auxiliary predictors of this level for longer strides, keyed by stride.
         self.stride_heads = nn.ModuleDict(stride_heads or {})
+        # Detach the backbone states and lower-level action tokens fed to the heads,
+        # so their losses train only the head modules (stride_heads.detach_encoder).
+        self.stride_detach_encoder = bool(stride_detach_encoder)
         self.configure_action_queue(action_queue_size)
 
     def _state_windows(

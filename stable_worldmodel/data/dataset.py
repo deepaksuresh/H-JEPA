@@ -65,6 +65,16 @@ class HDF5Dataset:
             for target, source in keys_to_merge.items():
                 self.merge_col(source, target)
 
+    def __getstate__(self) -> dict:
+        """Drop the open HDF5 handle so the dataset can be sent to spawned workers."""
+        state = self.__dict__.copy()
+        state["h5_file"] = None
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self.h5_file = None
+
     def _setup_levels(self, level1: dict | None, **level_kwargs) -> None:
         def _normalize_level(level_cfg: dict | None, level_name: str) -> dict | None:
             if level_cfg is None:

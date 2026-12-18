@@ -70,6 +70,16 @@ ladder measured 49 GiB *reserved* at 64 clips and stopped there (activation memo
 deficit's cause and whether the published configuration is reachable here; a 300-step memory probe is queued to find out the
 second part cheaply. Seeds 43 and 44 will land on whatever card they get and record their micro-batch again in `.stride_batch`.
 
+**Stage 3 gate result, 2026-12-18: all three Cube weight arms are far below the lowest control, so AntMaze stays blocked.**
+At seed 42 the original planner scores **2.0 %** (w100), **2.0 %** (w025) and **12.0 %** (w010) on the same 50 tasks
+where the no-heads control scores **64.0 %** (other controls 34.0 / 40.0 at seeds 43 / 44; paper 47.3 +/- 2.7).
+Even w010 is 22 points below the lowest control (34.0) and 52 points below its own seed-42 control, while lowering the
+weight from 1.0 to 0.25 changed nothing. The gate rule is therefore unambiguous: do **not** start AntMaze on this
+result (keep Ant's published 5-epoch recipe if it is ever started). The two remaining routes are (i) the detached /
+frozen-encoder head option (`level<L>.stride_heads.detach_encoder: true`, wrapper `DETACH=1`), which keeps head
+losses out of the backbone, and (ii) Stage 4's longer Cube pick-and-place task, without which Cube stride 4/8 planning
+cannot be judged at all. Joint heads through the encoder are dropped as a default (kept only as an ablation).
+
 ### Stage 2: FourRoom, 4 levels
 
 | # | Run | Config | Status | Original planner | Fixed 8 | Agreement | Notes |
@@ -88,8 +98,8 @@ training itself the problem" -- and that question is asked on the cheapest envir
 
 | # | Run | Config | Status | Result | Notes |
 |---|---|---|---|---|---|
-| 3a | Cube, 2 levels, stride-head weight sweep: 1.0 / 0.25 / 0.1 | `cube_hjepa_l2_strides` (+ `WEIGHT=0.25`, `WEIGHT=0.1`) | restarted clean at 23:05 (w100 racers 56368-56370, w025 racers 56371-56373; w010 held until a second card is won) | | Both arms' first attempts (56265 node16 since 22:05, 56267 node01 since 22:23) were cancelled after 33 min because they shared one run directory: the wrapper passed `output_model_name` only in its smoke branch, so the `_w025` suffix never reached the trainer and both wrote `ckpts/cube/cube_hjepa_l2_strides/seed42` (that dir held the weight-0.25 config.yaml and two metrics runs). Fixed (always pass `output_model_name=$MODEL`) and both dirs wiped. **Measured schedule, which corrects the 13,824 this row used to claim: the trainer's bar says 47,162 batches/epoch x 8 epochs, so one arm is 377,296 bar steps = 47,162 optimizer updates** at 16 clips x 8 accumulation = the published 128 clips per update (cross-check: 47,162 x 128 = 6.04 M clips, and a published-size batch would count 47,162 whole-run steps, which is what the control's own log axis would show). ~16 h at the 6.2 it/s node16's L40 shows. Controls on these exact 50 tasks: 64.0 / 34.0 / 40.0 at seeds 42 / 43 / 44 (paper 47.3 +/- 2.7), so a single-arm gap under ~13 points is noise. A stride head regresses states 4x and 8x horizon through a predictor trained for 2x, so at weight 1.0 off-manifold error goes into the shared encoder as if it were the objective; 0.25 and 0.1 test whether that is what sank FourRoom |
-| 3b | AntMaze, 2 / 3 / 4 levels | `ant_hjepa_l2_strides`, `ant_hjepa_l3_strides`, `ant_hjepa_l4_strides` | queued behind 3a | | published: 39.3 / 73.3 / 63.3; level 1 uses proprio (accepted by the head checks). Written as the published `ant_hjepa_l{2,3}` configs plus `strides: [4, 8]` on every upper level. Its task plans 9 upper steps at stride 2 = 18 level-1 steps, so unlike Cube, `fixed8` and `agree` are real evaluations there. Schedule: the published `ant_hjepa_l2` log's own bar denominator is **71,875 batches/epoch x 5 epochs**, so treat ~360k as the size of a level-2 run; the 5 x 25,000-episodes arithmetic that put "271k / 154k updates" here earlier is episode-derived and unverified against a trainer, the same mistake 3a just caught in Cube's number. The wrapper measures each run's real epoch length from its stream into `.stride_schedule`, which is what the watchdog should read |
+| 3a | Cube, 2 levels, stride-head weight sweep: 1.0 / 0.25 / 0.1 | `cube_hjepa_l2_strides` (+ `WEIGHT=0.25`, `WEIGHT=0.1`) | **done** | **w100 2.0 / w025 2.0 / w010 12.0** original planner (50 tasks); controls 64.0 / 34.0 / 40.0 seeds 42 / 43 / 44 (paper 47.3 +/- 2.7) | All three arms trained 8 epochs at seed 42 to a final object checkpoint (jobs 56369 / 56431 / 56506) and were evaluated in the mesa container by `orig` jobs 57036 / 57031 / 57037 (after fixing the harness's orig-mode overrides). Every arm is far below the lowest control (34.0): w100 and w025 are delta -62.0 against the seed-42 control 64.0, w010 is delta -52.0. A tenfold lower head weight still damages the backbone, so the cause is joint propagation of the head losses through the encoders, not the weight alone. History: the first w100/w025 attempts were cancelled after 33 min because both wrote the unweighted run directory (wrapper now always passes `output_model_name=$MODEL`; dirs wiped). The end-of-training probing eval crashed in all three runs before writing its results (forked DataLoader workers abort after CUDA initialization; fixed with spawn + picklable dataset/transform, see log). Hub: [w100](https://huggingface.co/HJEPA-adastride/checkpoints/tree/main/cube_hjepa_l2_strides/seed42), [w025](https://huggingface.co/HJEPA-adastride/checkpoints/tree/main/cube_hjepa_l2_strides_w025/seed42), [w010](https://huggingface.co/HJEPA-adastride/checkpoints/tree/main/cube_hjepa_l2_strides_w010/seed42) (77 files each, including `orig/metrics.yaml`; final probing/decoding eval absent).
+| 3b | AntMaze, 2 / 3 / 4 levels | `ant_hjepa_l2_strides`, `ant_hjepa_l3_strides`, `ant_hjepa_l4_strides` | **blocked** (3a gate failed; not started) | | Do not start on the failed gate; if AntMaze is ever started, keep the published 5-epoch / 25k-episode recipe. published: 39.3 / 73.3 / 63.3; level 1 uses proprio (accepted by the head checks). Written as the published `ant_hjepa_l{2,3}` configs plus `strides: [4, 8]` on every upper level. Its task plans 9 upper steps at stride 2 = 18 level-1 steps, so unlike Cube, `fixed8` and `agree` are real evaluations there. Schedule: the published `ant_hjepa_l2` log's own bar denominator is **71,875 batches/epoch x 5 epochs**, so treat ~360k as the size of a level-2 run; the 5 x 25,000-episodes arithmetic that put "271k / 154k updates" here earlier is episode-derived and unverified against a trainer, the same mistake 3a just caught in Cube's number. The wrapper measures each run's real epoch length from its stream into `.stride_schedule`, which is what the watchdog should read |
 | 3c | Push-T, 2 / 3 / 4 levels | to write | todo | | published: 45.3 / 17.3 / 0.7 |
 | 3d | Cube, 3 levels | `cube_hjepa_l3_strides` | todo | | after 3a and after the task is changed (stage 4) |
 
@@ -121,9 +131,9 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
 
 | # | Work | Status | Notes |
 |---|---|---|---|
-| 4a | Replace the published Cube task (short windows centred on the grasp) with longer pick-and-place tasks | todo | needed before long strides can be evaluated on Cube at all |
-| 4b | Baselines of the published models on the new tasks | todo | |
-| 4c | Models with stride heads on the new tasks, 2 and 3 levels | todo | |
+| 4a | Define longer-horizon Cube pick-and-place eval tasks (and fix the trajectory generator for long offsets) | todo | Before long strides can be evaluated on Cube: the published task is `goal_offset_steps: 20`, `eval_budget: 30`, `goal_offset_20_pickup_val.pt` sampled with `cube_pickup_centered` (starts 16-19, goal just after the grasp; upper lookahead is only 2 level-2 steps at stride 2 = 4 level-1 steps, so strides 4 and 8 degenerate to the original planner). Design from `cube_single_expert_val` (200 episodes, length 201 frames; grasp steps 25-30, median 27; first success median 64, mostly 60-70; for starts 0-10 the goal state at offset 70-80 is already at the target in all 200 episodes). Proposed task: `goal_offset_steps: 80`, 50 tasks, seed 42, generated as `goal_offset_80_pickplace_val.pt` with a start before the grasp and a goal at/after first success (verify success and block-near-target at the goal, and the full pick-and-place span inside the episode). Note `cube_pickup_centered` cannot be reused for long offsets: its midpoint rule sets start = grasp - offset//2, leaving only ~3 candidates at offset 60 and none at >=70; add a pick-place sampling mode or extend the generator (and keep its `eval_budget` metadata aligned with the eval config). Use an eval budget long enough for the whole placement (~100-120 steps vs 30 now) and an upper horizon of at least 4 level-2 stride-2 steps (8+ level-1 steps) so fixed-4/fixed-8 and agreement planning are real evaluations; update `config/eval/cube_l{2,3,4}.yaml` `load_eval_trajs_path`, `goal_offset_steps`, `eval_budget` and horizon together. |
+| 4b | Baselines of the published Cube models on the new tasks | todo | Run the published unchanged Cube checkpoints/configs with the original planner on the new 4a tasks; record success rate and seed spread (64.0 / 34.0 / 40.0 on the current task for H-JEPA l2 seeds 42 / 43 / 44; ~13 points is noise) before any stride-head model is compared. |
+| 4c | Stride-head models on the new tasks, 2 and 3 levels | todo | Train/evaluate the detached-encoder variant first (`level<L>.stride_heads.detach_encoder: true`, wrapper `DETACH=1`): head losses train only the head modules, so the published original-planner control should be preserved while fixed-4/fixed-8 and agreement can now be measured. Only if that works, compare with joint heads at the tested weight if needed; do not start AntMaze on the failed 3a gate. |
 
 ## Not planned for now
 
@@ -144,6 +154,21 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
 
 ## Log
 
+- 2026-12-18: Stage 3 Cube sweep finished (row 3a): original planner w100 2.0 / w025 2.0 / w010 12.0 vs seed-42 control
+  64.0 (controls 34.0 / 40.0 at seeds 43 / 44) -> the failed gate keeps AntMaze blocked (row 3b) and joint stride heads
+  through the backbone are dropped as the default. All three final checkpoints and `orig/metrics.yaml` were pushed to
+  `HJEPA-adastride/checkpoints/cube_hjepa_l2_strides{,_w025,_w010}/seed42` after extending `hub.py` to upload `orig/`.
+  End-of-training final probing/decoding eval crashed in all three runs (`DataLoader worker ... exited unexpectedly`
+  from forked workers after CUDA init; final checkpoints were already saved, Hub upload never fired so pushes were run
+  manually). Fixed in `final_probing_decoding_eval.py` by spawning workers, with picklable `ColumnTransform` z-score
+  transforms and an `HDF5Dataset.__getstate__`/`__setstate__` that drops the open h5 handle; local cube-validation
+  spawn smoke (2 workers, 2 batches of 128) and 14 targeted unit tests pass. No probing results exist yet for these
+  runs; rerun that eval standalone once desired. Added `stride_heads.detach_encoder` (default false) to `hjepa_utils.py`,
+  `models/jepa.py`, `models/hjepa.py` and the run wrapper (`DETACH=1`, suffix `_det`): head states/lower action tokens
+  (and targets) are detached so only head modules learn; unit-tested on CPU, not yet GPU-smoke-tested or trained.
+  Stage 4 plan written (4a-4c): longer Cube pick-and-place task from `goal_offset_steps` ~80, budget ~100-120, and a
+  generator sampling mode for pre-grasp start / successful goal (the current pickup-centered mode yields <=3 candidates
+  at offset 60 and none at >=70). Stage 1 FourRoom rows/seed-43 status untouched by this work.
 - 2026-12-14: row 1c started - seeds 43 and 44 of both configs, one seed at a time so the stride experiments never
   hold more than two GPUs while other work is queued; seed 43's level-3 run is training at 32 x 4 = 128 clips/update
   on a 44 GiB card, its level-2 run is racing for one. The controls needed for the gate already exist on disk for

@@ -25,7 +25,7 @@ from pathlib import Path
 from lightning.pytorch.callbacks import Callback
 
 KEEP = ("normalizer.pt", "config.yaml", "README.md")
-EVAL_DIRS = ("planning_eval", "final_probing_decoding_eval")
+EVAL_DIRS = ("planning_eval", "final_probing_decoding_eval", "orig")
 EVAL_SUFFIXES = (".yaml", ".yml", ".json", ".csv", ".txt")
 EVAL_MAX_BYTES = 5 * 1024 * 1024  # result tables and metrics, not artifacts
 CHECK = ".push_check"  # preflight's marker file under hub.path; removed by the final push

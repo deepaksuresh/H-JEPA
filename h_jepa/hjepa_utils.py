@@ -52,11 +52,27 @@ def _pred_component(pred, output, level, component):
     return pred.narrow(dim, pixel_size, pred.size(dim) - pixel_size)
 
 
+def _stride_heads_cfg(cfg, level):
+    """The level's stride_heads config block (empty without heads)."""
+    return cfg[f"level{level}"].get("stride_heads") or {}
+
+
+def _stride_head_detach_encoder(cfg, level):
+    """Whether the level's stride heads detach backbone states and lower action tokens."""
+    value = _stride_heads_cfg(cfg, level).get("detach_encoder", False)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"level{level}.stride_heads.detach_encoder must be a boolean; got {value!r}."
+        )
+    return value
+
+
 def _stride_head_strides(cfg, level):
     """Strides (in steps of the level below) of the level's stride heads; empty without heads."""
     level_cfg = cfg[f"level{level}"]
-    strides = [int(stride) for stride in (level_cfg.get("stride_heads") or {}).get("strides") or []]
+    strides = [int(stride) for stride in _stride_heads_cfg(cfg, level).get("strides") or []]
     if not strides:
+        _stride_head_detach_encoder(cfg, level)  # still validate a mistyped flag
         return strides
     if level == 1 or "action_encoder" not in level_cfg:
         raise ValueError(
@@ -196,12 +212,20 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             level_loss = level_loss + idm_coeff * idm_loss
 
         stride_heads = getattr(jepa, "stride_heads", {})
+        detach_head_encoder = _stride_head_detach_encoder(cfg, level) or bool(
+            getattr(jepa, "stride_detach_encoder", False)
+        )
         for stride, head in stride_heads.items():
             head_emb = output[f"stride{stride}_embed_{level}"]
+            head_in = head_emb.detach() if detach_head_encoder else head_emb
             head_pred = _teacher_forcing_pred(
-                head, head_emb, output[f"stride{stride}_action_{level}"], history_size
+                head, head_in, output[f"stride{stride}_action_{level}"], history_size
             )
-            head_tgt = head_emb.detach() if level_cfg.wm.get("detach_pred_target") else head_emb
+            head_tgt = (
+                head_emb.detach()
+                if detach_head_encoder or level_cfg.wm.get("detach_pred_target")
+                else head_emb
+            )
             head_loss = F.mse_loss(head_pred, head_tgt[:, 1 : history_size + 1])
             output[_component_loss_key(f"stride{stride}", "embed", level_suffix)] = head_loss
             head_weight = float(level_cfg.get("stride_heads", {}).get("weight", 1.0)) / len(stride_heads)
@@ -394,6 +418,7 @@ def create_world_model(cfg):
             temporal_window_size=int(level_cfg.get("window_size", 1)),
             target_length=target_length,
             stride_heads=stride_heads,
+            stride_detach_encoder=_stride_head_detach_encoder(cfg, level),
         )
 
         if float(level_cfg.get("idm_coeff", 0.0)) > 0:

@@ -32,7 +32,8 @@ python -m unittest -v adaptive_stride.test_stride_heads adaptive_stride.test_str
 ```
 
 18 tests. They cover the heads' geometry, the loss and its weight, that a config without heads is
-untouched, the config checks, and the planner's stride choice.
+untouched, the config checks (including `detach_encoder`), and the planner's stride choice. For the
+end-of-training probing-eval DataLoader fix run `python -m unittest -v test_probing_eval_data` (3 tests).
 
 ## 2. GPU smoke (about 2 minutes each)
 
@@ -90,8 +91,9 @@ export HF_TOKEN=...        # a token with write access to the repo, or run `hf a
 
 - **What is uploaded,** when training and its end-of-training evaluations have finished: the final
   `<name>_object.ckpt`, `normalizer.pt`, `config.yaml`, `<name>_weights.ckpt` if the run wrote one, the
-  result files of `planning_eval/` and `final_probing_decoding_eval/` (yaml, json, csv, txt), and a short
-  `README.md`. Not uploaded: the per-epoch models, `lightning_resume/`, the Hydra logs. The repo's
+  result files of `planning_eval/`, `final_probing_decoding_eval/` and `orig/` (yaml, json, csv, txt; the
+  `orig/` folder carries the Cube/AntMaze original-planner result from `run_stride_eval.sbatch`) and a
+  short `README.md`. Not uploaded: the per-epoch models, `lightning_resume/`, the Hydra logs. The repo's
   `MANIFEST.csv` is not updated.
 - **A check at the start.** The run first writes a one-line `.push_check` file to the same place, so a
   missing token or missing write access is reported in the first minute (`[hub] WARNING ...`). Training
@@ -189,6 +191,21 @@ catch it because the lock key is `$MODEL-seed$SEED`, derived from the `_w025` su
 Both arms were cancelled and restarted from clean directories with `output_model_name=$MODEL` (which the
 training wrapper now always passes). If you drive an arm by hand, name the directory yourself.
 
+**Frozen/detached-encoder heads.** The weight sweep showed that even `weight: 0.1` damages the backbone
+(Cube original planner 2.0 / 2.0 / 12.0 % against the 64.0 % seed-42 control; stage 3a in
+`EXPERIMENTS_STRIDE.md`). To train the heads without changing the backbone, set
+`level<L>.stride_heads.detach_encoder: true`: the state embeddings and lower-level action tokens fed to
+the heads (and the head regression target) are detached, so the head losses train only each head's own
+action encoder, action embed and predictor. The default is `false` (joint training, unchanged). All
+stride configs declare `detach_encoder: false`; the wrapper's `DETACH=1` sets `true` on every upper level
+and appends `_det` to the model name, run dir and Hub path:
+
+```bash
+DETACH=1 ENV=cube LEVEL=2 WEIGHT=0.1 MAX_BATCH=16 ...   # wrapper; run dir ..._w010_det/seed42
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 \
+       output_model_name=cube_hjepa_l2_strides_det ++level2.stride_heads.detach_encoder=true
+```
+
 Three environment-specific cautions, none of them about the model:
 
 - **Cube and AntMaze can only be *evaluated* inside a container that carries an OpenGL stack.** They are
@@ -246,12 +263,29 @@ evaluation above.
 
 ## Status of this code
 
-Unit-tested and smoke-tested only. On a GPU it has run 60 training steps under the published settings
-(bf16-mixed, 12 workers) at batch 32 and 64 for 2 levels and batch 32 for 3 levels; no model has been
-trained with it, the loss weight (1.0) is untuned, and
-multi-GPU training and resuming a run were not tried. The upload was exercised with a stand-in for the
-Hub client and in dry-run mode at the end of a real (3-step) training run. Against the real Hub, creating
-a private repo and uploading the small files worked; the upload of a model file was not completed (slow
-connection), and nothing has been pushed to `HJEPA-adastride/checkpoints`. The start-of-run check will
-show on the first real run whether the push works there. `README_STRIDE_TRAINING.md` lists exactly what was
-and was not checked.
+Stage 3 trained the three Cube level-2 arms (weights 1.0 / 0.25 / 0.1, seed 42) to their final checkpoints
+and evaluated each with the original planner in the mesa container: **2.0 / 2.0 / 12.0 %** against the
+64.0 % seed-42 control (controls 34.0 / 40.0 at seeds 43 / 44). All arms are far below the lowest control,
+so the stage-3 gate failed and **AntMaze was not started** (if ever started, keep its published 5-epoch
+recipe). The four-room stage-1 runs were also trained earlier; see `EXPERIMENTS_STRIDE.md` for every
+result, gate decision and the Hub URLs.
+
+The Hub upload now works end to end for real runs: all three Cube arms were pushed manually to
+`HJEPA-adastride/checkpoints/cube_hjepa_l2_strides{,_w025,_w010}/seed42` (77 files each, including
+`orig/metrics.yaml`, final `*_object.ckpt` and config; no `.push_check` left). `hub.py` now includes
+`orig/` result files so future Cube/AntMaze runs upload their original-planner metrics too.
+
+Two code changes came out of these runs:
+
+- **End-of-training probing crash fixed locally.** All three runs saved the final checkpoint and then
+  failed in `FinalProbingDecodingEvalCallback.on_train_end` because the probing DataLoaders forked workers
+  after CUDA was initialized (`DataLoader worker ... exited unexpectedly`). `final_probing_decoding_eval.py`
+  now uses `multiprocessing_context: "spawn"` when `num_workers > 0`; `ColumnTransform` stores z-score
+  mean/std tensors instead of local closures, and `HDF5Dataset.__getstate__`/`__setstate__` drop the open
+  h5 handle for spawned workers. Verified by unit tests and a local Cube-validation spawn smoke
+  (`num_workers=2`, two batches of 128). No `final_probing_decoding_eval/` output exists for those three
+  runs yet; rerun it standalone when those probing/decoding numbers are wanted.
+- **Detached/frozen-encoder heads added.** `stride_heads.detach_encoder` (default `false`; wrapper
+  `DETACH=1`) is implemented and unit-tested on CPU (head modules get gradients; backbone encoder and
+  lower action-encoder gradients are zero). It has not yet been GPU-smoke-tested or used for a full run.
+  `README_STRIDE_TRAINING.md` lists what was and was not checked.

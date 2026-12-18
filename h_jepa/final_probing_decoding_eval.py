@@ -124,9 +124,15 @@ def _loader_cfg(cfg, *, train: bool) -> dict:
     if not train:
         base["drop_last"] = False
         base["shuffle"] = False
-    if base.get("num_workers", 0) <= 0:
+    if base.get("num_workers", 0) > 0:
+        # This callback runs after GPU training, so the parent already holds a CUDA
+        # context; forked workers inherit it and abort in a TensorImpl destructor.
+        # Spawn clean workers instead (HDF5Dataset/ColumnTransform are picklable).
+        base.setdefault("multiprocessing_context", "spawn")
+    else:
         base.pop("persistent_workers", None)
         base.pop("prefetch_factor", None)
+        base.pop("multiprocessing_context", None)
     return base
 
 
