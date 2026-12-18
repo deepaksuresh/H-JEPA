@@ -222,10 +222,13 @@ Three environment-specific cautions, none of them about the model:
   ENV=cube LEVEL=2 MODES=orig sbatch -J cube-l2-orig experiments/stride_training/run_stride_eval.sbatch
   ```
   It is cheap: the published controls on disk took 544 s for Cube's 50 tasks and 8,048 s for AntMaze's.
-- **Cube's published task is too short to use a long stride.** `cube_l{2,3}.yaml` plans 2 upper steps at stride
-  2, which is 4 level-1 steps of lookahead, so `+stride.fixed=8` degenerates to the original planner and
-  `agree` has only one hop of long stride to test. What Cube can measure is harm, which is why its default
-  `MODES` is just `orig`. Judging Cube strides needs stage 4's longer pick-and-place task.
+- **Cube now has a long-horizon task.** `cube_l{2,3,4}.yaml` use the Stage 4 pick-and-place task
+  (`goal_offset_steps: 80`, `eval_budget: 120`, 50 tasks, `goal_offset_80_pickplace_val.pt`). Upper horizons
+  give l2/l3 8 and l4 16 level-1 steps of top-level lookahead, so stride-4/8 predictions fit in an upper
+  plan. The Cube default `MODES` stays `orig` until new published-model baselines (stage 4b) and
+  stride-head runs (stage 4c) are evaluated; `MODES="fixed8 rec agree"` is the explicit override. Older
+  control numbers in logs (Cube l2 64.0 / 34.0 / 40.0, l3 58.0 / 48.0 / 38.0 at seeds 42 / 43 / 44) are on
+  the old 20-step pickup task and must not be compared against the new one.
 - **AntMaze can show long strides.** `ant_l2.yaml` plans 9 upper steps at stride 2 = 18 level-1 steps, so a
   stride-8 plan fits in one upper step and fixed-8/agree are real evaluations there; `ant_l3.yaml` plans 5
   level-2 steps = 20 level-1 steps. AntMaze's controls vary by 26 points across seeds, so treat a single-run

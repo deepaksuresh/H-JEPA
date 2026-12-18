@@ -19,7 +19,12 @@ from tqdm.auto import tqdm
 from planning_eval import generation_provenance, get_dataset, get_episodes_length, load_eval_config
 
 
-SAMPLING_MODES = ("random", "cube_pickup_centered", "cube_pickup_centered_lift")
+SAMPLING_MODES = (
+    "random",
+    "cube_pickup_centered",
+    "cube_pickup_centered_lift",
+    "cube_pickplace_centered",
+)
 FILTER_NAMES = ("upright", "moving")
 
 
@@ -63,8 +68,10 @@ def parse_args() -> argparse.Namespace:
         choices=SAMPLING_MODES,
         default=None,
         help=(
-            "Candidate sampling mode. 'cube_pickup_centered' requires "
-            "privileged_block_0_pos. Defaults to eval.traj_sampling_mode."
+            "Candidate sampling mode. The cube modes require "
+            "privileged_block_0_pos; cube_pickplace_centered also requires "
+            "privileged_target_block_pos, proprio_gripper_contact, and success. "
+            "Defaults to eval.traj_sampling_mode."
         ),
     )
     parser.add_argument(
@@ -143,6 +150,16 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--pickplace-success-threshold",
+        type=float,
+        default=None,
+        help=(
+            "Distance to the target below which cube_pickplace_centered "
+            "accepts a placement. Defaults to "
+            "eval.pickplace_success_threshold or 0.04."
+        ),
+    )
+    parser.add_argument(
         "--save-videos",
         action="store_true",
         help=(
@@ -173,6 +190,8 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError("--eval-budget must be positive.")
     if args.max_attempts is not None and args.max_attempts <= 0:
         raise ValueError("--max-attempts must be positive.")
+    if args.pickplace_success_threshold is not None and args.pickplace_success_threshold <= 0.0:
+        raise ValueError("--pickplace-success-threshold must be positive.")
     if args.min_torso_height < 0.0:
         raise ValueError("--min-torso-height must be non-negative.")
     if args.min_xy_displacement < 0.0:
@@ -223,6 +242,20 @@ def _sample_random_candidate(
     return int(episode_ids[episode_pos]), int(flat_idx - previous_total)
 
 
+def _cube_grasp_step(contact: np.ndarray, lift_step: int) -> int | None:
+    """Walk back from the lift over its contiguous gripper-contact run."""
+    if contact[lift_step]:
+        grasp_step = lift_step
+    else:
+        prior_contact = np.flatnonzero(contact[: lift_step + 1])
+        if prior_contact.size == 0:
+            return None
+        grasp_step = int(prior_contact[-1])
+    while grasp_step - 1 >= 0 and contact[grasp_step - 1]:
+        grasp_step -= 1
+    return grasp_step
+
+
 def _candidate_starts_cube_pickup_centered(
     cfg,
     dataset,
@@ -269,21 +302,125 @@ def _candidate_starts_cube_pickup_centered(
             # contiguous gripper-contact run to the step contact began. The lift
             # only fires once the cube is airborne (~4-5 steps after the grasp).
             contact = contact_col[offset : offset + length] >= contact_threshold
-            if contact[lift_step]:
-                grasp_end = lift_step
-            else:
-                prior_contact = np.flatnonzero(contact[:lift_step + 1])
-                if prior_contact.size == 0:
-                    continue
-                grasp_end = int(prior_contact[-1])
-            grasp_step = grasp_end
-            while grasp_step - 1 >= 0 and contact[grasp_step - 1]:
-                grasp_step -= 1
+            grasp_step = _cube_grasp_step(contact, lift_step)
+            if grasp_step is None:
+                continue
             center_step = grasp_step
 
         start_step = center_step - midpoint
         end_step = start_step + goal_offset_steps
         if start_step < 0 or end_step > length:
+            continue
+
+        candidate_episodes.append(episode_idx)
+        candidate_starts.append(start_step)
+
+    return (
+        np.asarray(candidate_episodes, dtype=np.int64),
+        np.asarray(candidate_starts, dtype=np.int64),
+    )
+
+
+def _candidate_starts_cube_pickplace_centered(
+    cfg,
+    dataset,
+    goal_offset_steps: int,
+    pickup_height_delta: float,
+    pickplace_success_threshold: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    required_cols = [
+        "privileged_block_0_pos",
+        "privileged_target_block_pos",
+        "proprio_gripper_contact",
+        "success",
+    ]
+    for required in required_cols:
+        if required not in dataset.column_names:
+            raise ValueError(
+                f"cube_pickplace_centered sampling requires '{required}'."
+            )
+
+    midpoint = goal_offset_steps // 2
+    contact_threshold = float(cfg.eval.get("pickup_contact_threshold", 0.5))
+    block_pos = dataset.get_col_data("privileged_block_0_pos")
+    target_pos = dataset.get_col_data("privileged_target_block_pos")
+    if block_pos.ndim != 2 or block_pos.shape[1] < 3:
+        raise ValueError(
+            "'privileged_block_0_pos' must have shape [num_steps, >=3]."
+        )
+    if target_pos.shape != block_pos.shape:
+        raise ValueError(
+            "'privileged_target_block_pos' must match the shape of "
+            "'privileged_block_0_pos'."
+        )
+    contact_col = dataset.get_col_data("proprio_gripper_contact")
+    contact_col = contact_col[:, 0] if contact_col.ndim == 2 else contact_col
+    success_col = np.asarray(dataset.get_col_data("success"), dtype=bool).reshape(-1)
+    if contact_col.shape[0] != block_pos.shape[0] or success_col.shape[0] != block_pos.shape[0]:
+        raise ValueError(
+            "Cube pick-place sampling columns must have the same first dimension."
+        )
+
+    candidate_episodes = []
+    candidate_starts = []
+    for episode_idx, (offset, length) in enumerate(zip(dataset.offsets, dataset.lengths)):
+        if length < goal_offset_steps:
+            continue
+
+        sl = slice(offset, offset + length)
+        ep_block = block_pos[sl]
+        ep_target = target_pos[sl]
+        ep_contact = contact_col[sl] >= contact_threshold
+        ep_success = success_col[sl]
+        steps = np.arange(length)
+
+        z_pos = ep_block[:, 2]
+        lifted_steps = np.flatnonzero(z_pos >= z_pos[0] + pickup_height_delta)
+        if lifted_steps.size == 0:
+            continue
+        lift_step = int(lifted_steps[0])
+
+        grasp_step = _cube_grasp_step(ep_contact, lift_step)
+        if grasp_step is None:
+            continue
+
+        # First successful placement after the lift, with the gripper released.
+        target_dist = np.linalg.norm(ep_block - ep_target, axis=1)
+        placements = np.flatnonzero(
+            (steps >= lift_step)
+            & ep_success
+            & (target_dist <= pickplace_success_threshold)
+            & ~ep_contact
+        )
+        if placements.size == 0:
+            continue
+        place_step = int(placements[0])
+
+        center_step = (grasp_step + place_step) // 2
+        start_step = center_step - midpoint
+        end_step = start_step + goal_offset_steps
+        goal_step = end_step - 1
+        if start_step < 0 or end_step > length:
+            continue
+        if start_step >= grasp_step or goal_step < place_step:
+            continue
+
+        # The start must not already satisfy the goal, and the goal must be a
+        # released, successful placement (the env's own success threshold is 0.04).
+        start_to_goal = float(
+            np.linalg.norm(ep_block[start_step] - ep_block[goal_step])
+        )
+        if (
+            start_to_goal <= pickplace_success_threshold
+            or ep_success[start_step]
+            or ep_contact[start_step]
+        ):
+            continue
+        if not (
+            ep_success[goal_step]
+            and target_dist[goal_step] <= pickplace_success_threshold
+            and not ep_contact[goal_step]
+        ):
             continue
 
         candidate_episodes.append(episode_idx)
@@ -302,6 +439,7 @@ def _candidate_starts(
     sampling_mode: str,
     goal_offset_steps: int,
     pickup_height_delta: float,
+    pickplace_success_threshold: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     if sampling_mode in ("cube_pickup_centered", "cube_pickup_centered_lift"):
         return _candidate_starts_cube_pickup_centered(
@@ -310,6 +448,14 @@ def _candidate_starts(
             goal_offset_steps,
             pickup_height_delta,
             center_on="lift" if sampling_mode == "cube_pickup_centered_lift" else "grasp",
+        )
+    if sampling_mode == "cube_pickplace_centered":
+        return _candidate_starts_cube_pickplace_centered(
+            cfg,
+            dataset,
+            goal_offset_steps,
+            pickup_height_delta,
+            pickplace_success_threshold,
         )
     raise ValueError(f"Unsupported eval trajectory sampling mode: {sampling_mode}")
 
@@ -321,6 +467,7 @@ def _build_candidate_source(
     sampling_mode: str,
     goal_offset_steps: int,
     pickup_height_delta: float,
+    pickplace_success_threshold: float,
     rng: np.random.Generator,
     max_attempts: int | None,
     num_episodes: int,
@@ -349,6 +496,7 @@ def _build_candidate_source(
         sampling_mode=sampling_mode,
         goal_offset_steps=goal_offset_steps,
         pickup_height_delta=pickup_height_delta,
+        pickplace_success_threshold=pickplace_success_threshold,
     )
     if candidate_episodes.size == 0:
         raise ValueError("No candidate eval chunks found.")
@@ -575,6 +723,11 @@ def main() -> None:
         if args.pickup_height_delta is not None
         else float(cfg.eval.get("pickup_height_delta", 0.02))
     )
+    pickplace_success_threshold = (
+        float(args.pickplace_success_threshold)
+        if args.pickplace_success_threshold is not None
+        else float(cfg.eval.get("pickplace_success_threshold", 0.04))
+    )
 
     filters = _requested_filters(args)
 
@@ -586,6 +739,7 @@ def main() -> None:
         sampling_mode=sampling_mode,
         goal_offset_steps=goal_offset_steps,
         pickup_height_delta=pickup_height_delta,
+        pickplace_success_threshold=pickplace_success_threshold,
         rng=rng,
         max_attempts=args.max_attempts,
         num_episodes=num_episodes,
@@ -682,6 +836,11 @@ def main() -> None:
             "world_config_path": str(cfg.get("world_config_path", "")),
             "world": OmegaConf.to_container(cfg.get("world", {}), resolve=True),
             "sampling_mode": sampling_mode,
+            "pickup_height_delta": float(pickup_height_delta),
+            "pickup_contact_threshold": float(
+                cfg.eval.get("pickup_contact_threshold", 0.5)
+            ),
+            "pickplace_success_threshold": float(pickplace_success_threshold),
             "filters": list(filters),
             "seed": int(seed),
             "num_episodes": int(num_episodes),

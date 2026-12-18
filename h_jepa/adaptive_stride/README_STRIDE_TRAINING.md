@@ -87,11 +87,12 @@ level 3 (49 level-1 steps); `cube_hjepa_l3_strides` uses stride 4 there.
 | `cube_hjepa_l3` | 13 | 65 | 137 |
 | `cube_hjepa_l3_strides` | 25 | 125 | 77 |
 
-The published Cube planning task (`config/eval/cube_l2.yaml`) is 4 level-1 steps long with a 4-step upper
-lookahead, so the planner cannot use strides of 4 or 8 on it; evaluating these heads in planning needs a
-longer Cube task (Stage 4 in `EXPERIMENTS_STRIDE.md`). The Cube level-2 stride configs were later trained
-on Cube data for the Stage 3 weight sweep; see `EXPERIMENTS_STRIDE.md` row 3a for results and the failed
-gate.
+Stage 4's Cube eval task (`config/eval/cube_l2.yaml`, `config/eval/cube_l3.yaml`) is now the longer
+pick-and-place task (`goal_offset_steps: 80`, `eval_budget: 120`,
+`assets/eval_trajs/ogbench/goal_offset_80_pickplace_val.pt`, sampled with `cube_pickplace_centered`). Its
+hierarchical upper horizons give 8 level-1 steps of top-level lookahead at l2 and l3 (16 at l4), so strides
+4 and 8 fit in one upper plan. The Cube level-2 stride configs were trained on Cube data for the Stage 3
+weight sweep; see `EXPERIMENTS_STRIDE.md` row 3a for results and the failed gate.
 
 Episodes shorter than the clip are not used. Each level's own loss still uses a random crop of
 `history_size + rollout_n` steps of the clip, as before. The level-1 encoder runs only on the frames some
@@ -151,7 +152,12 @@ models (`python -m unittest adaptive_stride.test_stride_heads adaptive_stride.te
 - the probing-eval DataLoader fix: `_loader_cfg` selects `spawn` when `num_workers > 0`,
   `ColumnTransform` is picklable and reproduces normalization, and `HDF5Dataset` pickles without its open
   h5 handle and reopens on access; a local spawn DataLoader smoke on `cube_single_expert_val` (2 workers,
-  two batches of 128) passed.
+  two batches of 128) passed;
+- the Stage 4 pick-and-place sampler (`cube_pickplace_centered`) finds pre-grasp starts and released,
+  successful placement goals, rejects starts already at the goal, rejects missing columns and too-short
+  episodes, and generated the 50-task seed-42 payload whose goals/starts were checked locally;
+  `test_generate_dataset_eval_trajs.py` plus the existing targeted unit tests pass, and the Cube eval
+  configs compose with the updated task path/offset/budget and horizons.
 
 Trained and evaluated: the Cube level-2 stride arms at weights 1.0 / 0.25 / 0.1 (seed 42) trained for 8
 epochs to final checkpoints and scored **2.0 / 2.0 / 12.0 %** with the original planner against the
@@ -167,8 +173,8 @@ Not checked yet:
 - the end-of-training final probing/decoding eval has not been rerun on a GPU checkpoint after the spawn
   fix, so the three completed Cube runs have no `final_probing_decoding_eval/` results;
 - AntMaze stride runs were not started (failed gate; keep the published 5-epoch recipe if ever started);
-- Cube stride 4/8 planning cannot be judged on the published short task; the Stage 4 longer
-  pick-and-place task is not built yet;
+- Cube stride 4/8 planning is now possible on the Stage 4 pick-and-place task, but no stride-head model
+  has been trained/evaluated on it yet; published-model baselines on the new task are still pending;
 - multiple devices were not checked, and closed-loop stride planning with trained heads has been run on
   FourRoom only. On one repeated batch all losses fall quickly whatever the quality of the
   representation, so decreasing losses show only that the optimisation is wired correctly.
