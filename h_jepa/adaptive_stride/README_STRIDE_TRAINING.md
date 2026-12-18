@@ -10,8 +10,13 @@ the level's state k steps of the level below ahead. It has its own action encode
 predictor, built with the level's own architecture and `wm.history_size`, and is trained by teacher
 forcing like the level's predictor: from the states z(t), z(t+k), z(t+2k) and, per hop, the k action
 embeddings of the level below pooled by the head's action encoder, it predicts z(t+k), z(t+2k), z(t+3k).
-The loss is the mean squared error against the level's encoded states (not detached unless
-`wm.detach_pred_target` is set), so its gradient reaches this level's encoder and the encoders below.
+The loss is the mean squared error against the level's encoded states.
+
+With `detach: true` (set in the example configs) a head reads its states and the lower level's action
+embeddings detached: the head losses train only the head's own action encoder and predictor, and the
+rest of the model trains as without heads. Without it, the head losses also reach this level's encoder,
+the encoders below and the lower level's action encoder; models trained that way planned clearly worse
+than H-JEPA on FourRoom and Cube (`EXPERIMENTS_STRIDE.md`, stage 1).
 The encoders, each level's own predictor, SIGReg and the main loss are unchanged, and a config without
 `stride_heads` trains exactly as before.
 
@@ -29,6 +34,7 @@ level2:
   stride_heads:
     strides: [4, 8]   # in steps of the level below; multiples of the level's stride
     weight: 1.0       # split evenly over the level's heads and added to the level's loss
+    detach: true      # the head losses do not reach the rest of the model (default: false)
 ```
 
 Each head's loss is logged as `stride<k>_loss_level<L>` (unweighted). The heads are part of the level's
@@ -132,6 +138,10 @@ unit tests):
 - the three example configs build, every head's loss is finite and decreases over 50 steps on one
   repeated batch, and the head losses alone give gradients in the level's encoder and the encoders below;
 - the sparse level-1 encoding gives the same head inputs as encoding every frame;
+- with `detach: true`, on the real `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l3_strides` and
+  `cube_hjepa_l2_strides` models and random tensors, the head losses give no gradient in any tensor
+  outside the heads (210 to 216 tensors receive one without it), and `main_hjepa.py` runs 6 training
+  steps and 1 validation step with `fourroom_hjepa_l2_strides` on a CPU. No model has been trained with it;
 - strides `[4]` alone work; a stride that is not a multiple of the level's stride and a clip that is too
   short are rejected with the errors above; a forward and backward pass runs with the Push-T, AntMaze and
   Cube configs on random tensors of their shapes;

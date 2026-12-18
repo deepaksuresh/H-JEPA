@@ -119,12 +119,13 @@ class ProjectedPredictor(nn.Module):
 class StridePredictor(nn.Module):
     """Action encoder, action embedding and predictor of one level for hops of one stride."""
 
-    def __init__(self, action_encoder, action_embed, predictor, target_length: int | None = None):
+    def __init__(self, action_encoder, action_embed, predictor, target_length: int | None = None, detach_inputs: bool = False):
         super().__init__()
         self.action_encoder = action_encoder
         self.action_embed = action_embed
         self.predictor = predictor
         self.target_length = None if target_length is None else int(target_length)
+        self.detach_inputs = bool(detach_inputs)
 
     def embed_actions(self, actions, action_mask=None):
         """Pool each hop's lower-level actions into one action embedding

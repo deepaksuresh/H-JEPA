@@ -18,6 +18,25 @@ losses also reach the encoders, and ask two things:
 Nothing else in training is changed: the configs are the published `fourroom_hjepa_l2` / `_l3` plus the
 heads and the longer clip they need (4 and 7 changed settings respectively).
 
+## Update 2026-12-19: stop-gradient on the heads
+
+The models trained with this sheet so far plan worse than H-JEPA (`EXPERIMENTS_STRIDE.md`, stage 1), so
+the stride configs now set `stride_heads.detach: true`: the head losses no longer reach the encoders, and
+the rest of the model trains as plain H-JEPA. Please rerun, in this order, with a new output name so the
+earlier models on the Hub are not overwritten (the Hub folder is `<output_model_name>/seed<seed>`), and
+with the batch settings used before:
+
+```bash
+python main_hjepa.py --config-name fourroom_hjepa_l2_strides seed=42 output_model_name=fourroom_hjepa_l2_strides_sg
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 output_model_name=cube_hjepa_l2_strides_sg
+python main_hjepa.py --config-name fourroom_hjepa_l3_strides seed=42 output_model_name=fourroom_hjepa_l3_strides_sg
+```
+
+Evaluations as in sections 4 and 5 with `_sg` in `RUN` and in the checkpoint name (FourRoom: original
+planner, fixed 8, record, agreement; Cube: original planner only). The first number to look at is the
+original planner: it should be back at the plain model's level. `stride_heads.detach=false` on a level
+gives the earlier behaviour.
+
 ## Requirements
 
 The H-JEPA environment of the published runs; branch `qiuyi/stride-training`; `$HJEPA_HOME` with
@@ -192,7 +211,7 @@ evaluation above.
 
 Unit-tested and smoke-tested only. On a GPU it has run 60 training steps under the published settings
 (bf16-mixed, 12 workers) at batch 32 and 64 for 2 levels and batch 32 for 3 levels; no model has been
-trained with it, the loss weight (1.0) is untuned, and
+trained with `detach: true`, the loss weight (1.0) is untuned, and
 multi-GPU training and resuming a run were not tried. The upload was exercised with a stand-in for the
 Hub client and in dry-run mode at the end of a real (3-step) training run. Against the real Hub, creating
 a private repo and uploading the small files worked; the upload of a model file was not completed (slow

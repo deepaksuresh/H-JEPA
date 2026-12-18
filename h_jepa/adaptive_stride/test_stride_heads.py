@@ -25,6 +25,23 @@ class Add(torch.nn.Module):                               # predictor: the next 
         return emb + act
 
 
+class Scaled(torch.nn.Module):                            # predictor with one weight: state + w * pooled action
+    def __init__(self):
+        super().__init__()
+        self.w = torch.nn.Parameter(torch.tensor(0.5))
+
+    def forward(self, emb, act):
+        return emb + self.w * act
+
+
+def learned(detach, history=3):
+    """The two-level line with a weight in every module, so that gradients show what the heads reach."""
+    enc, lin = lambda: ProjectedEncoder(torch.nn.Linear(1, 1)), lambda: torch.nn.Linear(1, 1)
+    heads = {str(k): StridePredictor(Sum(), lin(), Scaled(), target_length=history + 1, detach_inputs=detach) for k in (4, 8)}
+    return HJEPA([JEPA(enc(), Scaled(), lin(), level=1, target_length=history + 1),
+                  JEPA(enc(), Scaled(), lin(), Sum(), level=2, temporal_stride=2, target_length=history + 1, stride_heads=heads)])
+
+
 def model(strides=(4, 8), predictor=Stay, history=3):
     """Two levels on a line: the state at level-1 step t is t at both levels; level 2 has stride 2."""
     enc, ident = lambda: ProjectedEncoder(torch.nn.Identity()), torch.nn.Identity
@@ -100,6 +117,31 @@ class Loss(unittest.TestCase):
         out, logs = self.run_forward(model(strides=()), config())
         self.assertEqual(float(out["loss_level2"]), float(out["pred_loss_level2"]))
         self.assertFalse([k for k in logs if "stride" in k])
+
+
+class Detach(unittest.TestCase):
+    run_forward = Loss.run_forward
+
+    def grads(self, detach, key):
+        torch.manual_seed(0); m = learned(detach); torch.manual_seed(1)
+        out, _ = self.run_forward(m, config(stride_heads={"strides": [4, 8]}))
+        loss = out[key] if isinstance(key, str) else sum(out[k] for k in key)
+        g = torch.autograd.grad(loss, list(m.parameters()), allow_unused=True)
+        return {n: None if v is None else v.clone() for (n, _), v in zip(m.named_parameters(), g)}
+
+    def test_head_losses_reach_only_the_heads(self):
+        for detach in (True, False):
+            g = self.grads(detach, ("stride4_loss_level2", "stride8_loss_level2"))
+            inside = [v for n, v in g.items() if "stride_heads" in n]
+            outside = [v for n, v in g.items() if "stride_heads" not in n and v is not None and bool(v.abs().sum() > 0)]
+            self.assertTrue(all(v is not None and bool(v.abs().sum() > 0) for v in inside))
+            self.assertEqual(bool(outside), not detach)       # joint training reaches the encoders and the action embedding below
+
+    def test_rest_of_the_model_trains_as_without_heads(self):
+        full, own = self.grads(True, "loss"), self.grads(True, ("loss_level1", "pred_loss_level2"))
+        for n, v in full.items():
+            if "stride_heads" not in n:
+                self.assertTrue(v is own[n] or torch.equal(v, own[n]), n)
 
 
 class Config(unittest.TestCase):

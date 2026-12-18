@@ -69,7 +69,8 @@ Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate
 |---|---|---|---|---|---|---|---|
 | 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | done | 52% (26/50) | 82% (41/50) | 80% (40/50) | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds) |
 | 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | done | 78% (39/50) | 80% (40/50) | 86% (43/50) | control: 96.0 +/- 1.1 published (original planner) |
-| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | running (seed 43 started 2026-12-14) | | | | three seeds make the gate decision much firmer |
+| 1c | Seeds 43 and 44 of 1a | `fourroom_hjepa_l2_strides` | done | 44% (22/50), 36% (18/50) | 56% (28/50), 54% (27/50) | 50% (25/50), 64% (32/50) | |
+| 1d | Seeds 43 and 44 of 1b | `fourroom_hjepa_l3_strides` | done; seed 44 original planner not uploaded | 60% (30/50), - | 70% (35/50), 68% (34/50) | 76% (38/50), 66% (33/50) | |
 
 What it can show: whether training with the heads harms the model (original planner clearly below its
 control), and whether heads trained with the model plan better than ones added afterwards.
@@ -93,13 +94,48 @@ model itself, same planner settings in every arm):
 - Thresholds came out about ten times smaller than with heads trained afterwards (0.03 and 0.07 at 2
   levels, against 0.47 and 0.72), so a fixed threshold does not transfer across training regimes.
 
-**Gate as revised 2026-12-15:** the models are trained differently from the original, so the test is no
+Three seeds (seeds 43 and 44 in 2026-12-16 and 12-17; same batch settings):
+
+| Model | Original planner | Fixed 8 | Agreement | Control (plain model, original planner) |
+|---|---|---|---|---|
+| 2 levels, 150 tasks | 44% (66) | 64% (96) | 65% (97) | 89.3% same machine; 81.3 +/- 6.7 published |
+| 3 levels, 150 tasks (original: 100) | 69% (69/100) | 73% (109) | 76% (114) | 96.0 +/- 1.1 published |
+
+- 2 levels, paired over 150 tasks: agreement beats the original planner on 39 tasks and loses on 8;
+  agreement against fixed 8 is 13 to 12.
+- Seeds 43 and 44 are well below seed 42 in every arm, so the seed-42 reading (parity within noise) does
+  not hold: with any planner, the models trained with the heads are below H-JEPA as published.
+- Agreement and fixed 8 remain indistinguishable.
+
+**Gate result (2026-12-19): failed.** Models whose heads train the encoders plan worse than H-JEPA, with
+the original planner and with the long-stride planners. Cube shows the same (stage 3, row 3c). Decision:
+stride heads no longer send gradient into the rest of the model (`stride_heads.detach: true`, stage 1').
+Not separated: the small batch (16 with 8-step accumulation), which the stage 1' runs also test.
+
+**Gate as revised 2026-12-15 (superseded by the result above):** the models are trained differently from the original, so the test is no
 longer the original planner on the new models but the new models with the agreement planner against
 H-JEPA as published. On seed 42 that holds within noise; seeds 43 and 44 decide.
 
 **Original gate (superseded):** the original planner on the new models is not clearly below its control
 (not 13 or more points below on a single seed; not significantly below on three). If it is, stop and
 revisit the head loss weight (`stride_heads.weight`, untuned at 1.0) before any further training.
+
+### Stage 1': the same with a stop-gradient on the heads (`stride_heads.detach: true`)
+
+The heads read the level's states and the lower level's action embeddings detached, so the encoders and
+each level's own predictor train as in plain H-JEPA; only the heads' own action encoder and predictor
+learn from the head losses. This is the setting of D1 (heads on a frozen model), trained in one run.
+
+| # | Run | Config, output name | Status | Original planner | Fixed 8 | Agreement |
+|---|---|---|---|---|---|---|
+| 1'a | FourRoom, 2 levels, seed 42 | `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l2_strides_sg` | todo | | | |
+| 1'b | Cube, 2 levels, seed 42 | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg` | todo | | not possible on the published task | not possible |
+| 1'c | FourRoom, 3 levels, seed 42 | `fourroom_hjepa_l3_strides`, `fourroom_hjepa_l3_strides_sg` | todo | | | |
+
+**Gate:** the original planner is back within noise of plain H-JEPA (FourRoom 2 levels: 89.3% same
+machine, 81.3 +/- 6.7 published; 3 levels: 96.0; Cube: 47.3 +/- 2.7), and agreement is not below it. If the
+original planner is still low at the same batch settings, the batch is the cause and the next run is at
+128 clips per step (run sheet, "Batch size and memory", option 1).
 
 ### Stage 2: FourRoom, 4 levels
 
@@ -118,7 +154,7 @@ strides of 4 and 8 (18- and 16-step upper lookaheads); then Cube.
 |---|---|---|---|---|---|
 | 3a | AntMaze, 2 / 3 / 4 levels | to write | todo | | published: 39.3 / 73.3 / 63.3; level 1 uses proprio (accepted by the head checks) |
 | 3b | Push-T, 2 / 3 / 4 levels | to write | todo | | published: 45.3 / 17.3 / 0.7 |
-| 3c | Cube, 2 levels, existing data and task | `cube_hjepa_l2_strides` | todo | | published: 47.3 +/- 2.7. The published task is 4 level-1 steps long, so only the original planner can be evaluated: this run tests harm, not long strides |
+| 3c | Cube, 2 levels, existing data and task | `cube_hjepa_l2_strides` | done with heads training the encoders (seed 42, batch 16 with 8-step accumulation, 8 epochs); to repeat as 1'b | original planner: 2% (1/50) at head weight 1.0, 2% (1/50) at 0.25, 12% (6/50) at 0.1 | published: 47.3 +/- 2.7. The published task is 4 level-1 steps long, so only the original planner can be evaluated: this run tests harm, not long strides |
 | 3d | Cube, 3 levels | `cube_hjepa_l3_strides` | todo | | after 3c and after the task is changed (stage 4) |
 
 Before any stage-3 run: write the missing configs (which strides fit depends on each dataset's episode
@@ -171,6 +207,9 @@ are added:
 
 ## Log
 
+- 2026-12-19: seeds 43 and 44 of stage 1 and the Cube head-weight sweep recorded; stage 1 gate failed.
+  Stop-gradient on the heads added (`stride_heads.detach`, on in the five `*_strides` configs); stage 1'
+  defined. Lowering the head weight on Cube (1.0, 0.25, 0.1) did not recover the model.
 - 2026-12-15 (evening): longer FourRoom routes scoped and dropped (the maze caps routes near 125 steps).
 - 2026-12-15 (later): arrival-time table added (`success_by_budget.py`); harder FourRoom task sets (longer
   routes, closed doors) to be generated with `scripts/generate_fourroom_eval_tasks.py` and evaluated.

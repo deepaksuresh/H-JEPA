@@ -381,6 +381,7 @@ def create_world_model(cfg):
                 action_embed=head_action_embed,
                 predictor=head_predictor,
                 target_length=int(level_cfg.wm.history_size) + 1,
+                detach_inputs=bool(level_cfg.stride_heads.get("detach", False)),
             )
 
         jepa = JEPA(
