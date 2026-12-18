@@ -228,7 +228,10 @@ Three environment-specific cautions, none of them about the model:
   plan. The Cube default `MODES` stays `orig` until new published-model baselines (stage 4b) and
   stride-head runs (stage 4c) are evaluated; `MODES="fixed8 rec agree"` is the explicit override. Older
   control numbers in logs (Cube l2 64.0 / 34.0 / 40.0, l3 58.0 / 48.0 / 38.0 at seeds 42 / 43 / 44) are on
-  the old 20-step pickup task and must not be compared against the new one.
+  the old 20-step pickup task and must not be compared against the new one. Stage 4b baselines on the new
+  task are **0.0 % every completed run** (H-JEPA l2/l3 seeds 42/43/44, H-JEPA l4 seed 42, HWM l2 seed 42,
+  LeWM flat seed 42; 0/50 each, in each published checkpoint's `orig/metrics.yaml`), so the task is currently
+  a zero floor for the published planners; do not use it to claim a preserved 4c control yet.
 - **AntMaze can show long strides.** `ant_l2.yaml` plans 9 upper steps at stride 2 = 18 level-1 steps, so a
   stride-8 plan fits in one upper step and fixed-8/agree are real evaluations there; `ant_l3.yaml` plans 5
   level-2 steps = 20 level-1 steps. AntMaze's controls vary by 26 points across seeds, so treat a single-run

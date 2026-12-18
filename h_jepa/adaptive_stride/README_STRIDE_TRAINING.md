@@ -174,7 +174,9 @@ Not checked yet:
   fix, so the three completed Cube runs have no `final_probing_decoding_eval/` results;
 - AntMaze stride runs were not started (failed gate; keep the published 5-epoch recipe if ever started);
 - Cube stride 4/8 planning is now possible on the Stage 4 pick-and-place task, but no stride-head model
-  has been trained/evaluated on it yet; published-model baselines on the new task are still pending;
+  has been trained/evaluated on it yet; published-model baselines on the new task are all 0.0 % (Stage 4b:
+  H-JEPA l2/l3 seeds 42-44, H-JEPA l4 seed 42, HWM l2 seed 42, LeWM flat seed 42), so the task floor needs
+  addressing before detached-head training is informative;
 - multiple devices were not checked, and closed-loop stride planning with trained heads has been run on
   FourRoom only. On one repeated batch all losses fall quickly whatever the quality of the
   representation, so decreasing losses show only that the optimisation is wired correctly.
