@@ -58,8 +58,12 @@ def _stride_heads_cfg(cfg, level):
 
 
 def _stride_head_detach_encoder(cfg, level):
-    """Whether the level's stride heads detach backbone states and lower action tokens."""
-    value = _stride_heads_cfg(cfg, level).get("detach_encoder", False)
+    """Whether the level's stride heads detach backbone states and lower action tokens.
+
+    True by default: stop-gradient heads train only their own modules. Set
+    ``detach_encoder: false`` explicitly for the legacy joint-training behavior.
+    """
+    value = _stride_heads_cfg(cfg, level).get("detach_encoder", True)
     if not isinstance(value, bool):
         raise ValueError(
             f"level{level}.stride_heads.detach_encoder must be a boolean; got {value!r}."

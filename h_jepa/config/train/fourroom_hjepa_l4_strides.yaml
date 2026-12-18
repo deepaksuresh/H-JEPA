@@ -8,7 +8,7 @@ defaults:
 - fourroom_hjepa_l4
 - hub: adastride
 - _self_
-output_model_name: fourroom_hjepa_l4_strides
+output_model_name: fourroom_hjepa_l4_strides_det
 data:
   dataset:
     level2:
@@ -21,14 +21,14 @@ level2:
   stride_heads:
     strides: [4, 8]
     weight: 1.0
-    detach_encoder: false
+    detach_encoder: true
 level3:
   stride_heads:
     strides: [4, 8]
     weight: 1.0
-    detach_encoder: false
+    detach_encoder: true
 level4:
   stride_heads:
     strides: [4]
     weight: 1.0
-    detach_encoder: false
+    detach_encoder: true

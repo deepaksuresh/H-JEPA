@@ -165,11 +165,13 @@ class Config(unittest.TestCase):
                 _stride_head_strides(config(stride_heads={"strides": bad}), 2)
 
     def test_detach_encoder(self):
-        self.assertFalse(_stride_head_detach_encoder(config(), 2))
+        self.assertTrue(_stride_head_detach_encoder(config(), 2))          # stop-gradient is the default
+        self.assertFalse(_stride_head_detach_encoder(config(stride_heads={"strides": [4], "detach_encoder": False}), 2))
         self.assertTrue(_stride_head_detach_encoder(config(stride_heads={"strides": [4], "detach_encoder": True}), 2))
         with self.assertRaisesRegex(ValueError, "detach_encoder must be a boolean"):
             _stride_head_detach_encoder(config(stride_heads={"detach_encoder": "yes"}), 2)
         self.assertTrue(model(detach_encoder=True).get_level(2).stride_detach_encoder)
+        self.assertFalse(model(detach_encoder=False).get_level(2).stride_detach_encoder)
 
     def test_level_requirements(self):
         heads = {"strides": [4]}

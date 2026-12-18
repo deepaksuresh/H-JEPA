@@ -191,19 +191,21 @@ catch it because the lock key is `$MODEL-seed$SEED`, derived from the `_w025` su
 Both arms were cancelled and restarted from clean directories with `output_model_name=$MODEL` (which the
 training wrapper now always passes). If you drive an arm by hand, name the directory yourself.
 
-**Frozen/detached-encoder heads.** The weight sweep showed that even `weight: 0.1` damages the backbone
-(Cube original planner 2.0 / 2.0 / 12.0 % against the 64.0 % seed-42 control; stage 3a in
-`EXPERIMENTS_STRIDE.md`). To train the heads without changing the backbone, set
-`level<L>.stride_heads.detach_encoder: true`: the state embeddings and lower-level action tokens fed to
-the heads (and the head regression target) are detached, so the head losses train only each head's own
-action encoder, action embed and predictor. The default is `false` (joint training, unchanged). All
-stride configs declare `detach_encoder: false`; the wrapper's `DETACH=1` sets `true` on every upper level
-and appends `_det` to the model name, run dir and Hub path:
+**Stop-gradient stride heads (default).** The weight sweep showed that even `weight: 0.1` damages the
+backbone (Cube original planner 2.0 / 2.0 / 12.0 % against the 64.0 % seed-42 control; stage 3a in
+`EXPERIMENTS_STRIDE.md`). Feeding head gradients into the encoders was therefore dropped as the default:
+all stride configs set `level<L>.stride_heads.detach_encoder: true`, which detaches the state embeddings
+and lower-level action tokens fed to the heads (and the head regression target), so head losses train
+only each head's own action encoder, action embed and predictor. The wrapper defaults to `DETACH=1`,
+sets `detach_encoder=true` on every upper level, and appends `_det` to the model name, run dir and Hub
+path. `DETACH=0` explicitly restores the legacy joint training (`detach_encoder=false`) and the old
+unsuffixed names, so existing joint checkpoints stay distinct:
 
 ```bash
-DETACH=1 ENV=cube LEVEL=2 WEIGHT=0.1 MAX_BATCH=16 ...   # wrapper; run dir ..._w010_det/seed42
-python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 \
-       output_model_name=cube_hjepa_l2_strides_det ++level2.stride_heads.detach_encoder=true
+ENV=cube LEVEL=2 WEIGHT=0.1 MAX_BATCH=16 ...           # default stop-gradient; run dir ..._w010_det/seed42
+DETACH=0 ...                                            # legacy joint heads; run dir ..._w010/seed42
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42
+# default config already writes cube_hjepa_l2_strides_det/seed42; DETACH=0 names the joint run
 ```
 
 Three environment-specific cautions, none of them about the model:
@@ -296,7 +298,10 @@ Two code changes came out of these runs:
   h5 handle for spawned workers. Verified by unit tests and a local Cube-validation spawn smoke
   (`num_workers=2`, two batches of 128). No `final_probing_decoding_eval/` output exists for those three
   runs yet; rerun it standalone when those probing/decoding numbers are wanted.
-- **Detached/frozen-encoder heads added.** `stride_heads.detach_encoder` (default `false`; wrapper
-  `DETACH=1`) is implemented and unit-tested on CPU (head modules get gradients; backbone encoder and
-  lower action-encoder gradients are zero). It has not yet been GPU-smoke-tested or used for a full run.
+- **Stop-gradient stride heads are the default (`detach_encoder: true`).** `stride_heads.detach_encoder`
+  detaches head inputs/targets so head modules get gradients while backbone encoder and lower
+  action-encoder gradients are zero; the configs set it `true`, the training wrapper defaults to
+  `DETACH=1` with `_det` run/model names, and `run_stride_eval.sbatch` follows the same default naming.
+  `DETACH=0` explicitly restores legacy joint training and unsuffixed names. Unit-tested on CPU; full
+  l2/l3 seeds 42-44 reruns for FourRoom, AntMaze and Cube are configured for this stop-gradient setup.
   `README_STRIDE_TRAINING.md` lists what was and was not checked.
