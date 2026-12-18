@@ -222,16 +222,21 @@ Three environment-specific cautions, none of them about the model:
   ENV=cube LEVEL=2 MODES=orig sbatch -J cube-l2-orig experiments/stride_training/run_stride_eval.sbatch
   ```
   It is cheap: the published controls on disk took 544 s for Cube's 50 tasks and 8,048 s for AntMaze's.
-- **Cube now has a long-horizon task.** `cube_l{2,3,4}.yaml` use the Stage 4 pick-and-place task
-  (`goal_offset_steps: 80`, `eval_budget: 120`, 50 tasks, `goal_offset_80_pickplace_val.pt`). Upper horizons
-  give l2/l3 8 and l4 16 level-1 steps of top-level lookahead, so stride-4/8 predictions fit in an upper
-  plan. The Cube default `MODES` stays `orig` until new published-model baselines (stage 4b) and
-  stride-head runs (stage 4c) are evaluated; `MODES="fixed8 rec agree"` is the explicit override. Older
-  control numbers in logs (Cube l2 64.0 / 34.0 / 40.0, l3 58.0 / 48.0 / 38.0 at seeds 42 / 43 / 44) are on
-  the old 20-step pickup task and must not be compared against the new one. Stage 4b baselines on the new
-  task are **0.0 % every completed run** (H-JEPA l2/l3 seeds 42/43/44, H-JEPA l4 seed 42, HWM l2 seed 42,
-  LeWM flat seed 42; 0/50 each, in each published checkpoint's `orig/metrics.yaml`), so the task is currently
-  a zero floor for the published planners; do not use it to claim a preserved 4c control yet.
+- **Cube now has a long-horizon lift-start carry-and-place task.** `cube_l{2,3,4}.yaml` use the Stage 4
+  replacement task (`goal_offset_steps: 45`, `eval_budget: 100`, 50 tasks,
+  `goal_offset_45_pickplace_lift_start_val.pt`, sampled with `cube_pickplace_lift_start`): each task starts
+  at the first lifted frame of a `cube_single_expert_val` episode with the block already grasped/lifted
+  (gripper contact >= 0.5) and asks for the released successful placement 45 steps later (horizontal
+  start-goal displacement 0.043-0.482 m). Upper horizons still give l2/l3 8 and l4 16 level-1 steps of
+  top-level lookahead, so stride-4/8 predictions fit in an upper plan. The Cube default `MODES` stays `orig`
+  until stride-head runs on this task are evaluated; `MODES="fixed8 rec agree"` is the explicit override.
+  Older control numbers in logs (Cube l2 64.0 / 34.0 / 40.0, l3 58.0 / 48.0 / 38.0 at seeds 42 / 43 / 44) are
+  on the old 20-step pickup task and earlier Stage 4 baselines (H-JEPA l2/l3 seeds 42-44, H-JEPA l4 seed 42,
+  HWM l2 seed 42, LeWM flat seed 42) were all 0/50 on the superseded pre-grasp 80-step pick-place task; neither
+  must be compared directly against the replacement task. Published H-JEPA l2 seed42 scores nonzero on the
+  replacement task (official `orig` rerun in `data/ckpts/cube/cube_hjepa_l2/seed42/orig/metrics.yaml`; the old
+  pre-grasp 0.0 % result is preserved under `orig_pre_grasp_stage4a`). Remaining published models have not been
+  re-baselined on the replacement task yet; do not attribute head effects from cross-task differences.
 - **AntMaze can show long strides.** `ant_l2.yaml` plans 9 upper steps at stride 2 = 18 level-1 steps, so a
   stride-8 plan fits in one upper step and fixed-8/agree are real evaluations there; `ant_l3.yaml` plans 5
   level-2 steps = 20 level-1 steps. AntMaze's controls vary by 26 points across seeds, so treat a single-run

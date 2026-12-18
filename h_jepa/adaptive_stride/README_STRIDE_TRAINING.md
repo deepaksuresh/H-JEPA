@@ -87,12 +87,19 @@ level 3 (49 level-1 steps); `cube_hjepa_l3_strides` uses stride 4 there.
 | `cube_hjepa_l3` | 13 | 65 | 137 |
 | `cube_hjepa_l3_strides` | 25 | 125 | 77 |
 
-Stage 4's Cube eval task (`config/eval/cube_l2.yaml`, `config/eval/cube_l3.yaml`) is now the longer
-pick-and-place task (`goal_offset_steps: 80`, `eval_budget: 120`,
-`assets/eval_trajs/ogbench/goal_offset_80_pickplace_val.pt`, sampled with `cube_pickplace_centered`). Its
-hierarchical upper horizons give 8 level-1 steps of top-level lookahead at l2 and l3 (16 at l4), so strides
-4 and 8 fit in one upper plan. The Cube level-2 stride configs were trained on Cube data for the Stage 3
-weight sweep; see `EXPERIMENTS_STRIDE.md` row 3a for results and the failed gate.
+Stage 4's Cube eval task (`config/eval/cube_l2.yaml`, `config/eval/cube_l3.yaml`) is now the lift-start
+carry-and-place task (`goal_offset_steps: 45`, `eval_budget: 100`,
+`assets/eval_trajs/ogbench/goal_offset_45_pickplace_lift_start_val.pt`, sampled with
+`cube_pickplace_lift_start`): each task starts at the first lifted frame of a `cube_single_expert_val`
+episode (block already grasped/lifted, gripper contact >= 0.5) and asks for the released successful
+placement 45 steps later, with horizontal start-goal displacement > 0.04 m. The earlier pre-grasp
+pick-and-place tasks (`goal_offset_80_pickplace_val.pt`, sampled with `cube_pickplace_centered`) were a
+zero floor for every published planner tested and were replaced; the old payload is kept in history and
+its zero-floor baselines in `EXPERIMENTS_STRIDE.md` row 4b apply only to that superseded task. Upper
+horizons give 8 level-1 steps of top-level lookahead at l2 and l3 (16 at l4), so strides 4 and 8 fit in one
+upper plan. The Cube level-2 stride configs were trained on Cube data for the Stage 3 weight sweep; see
+`EXPERIMENTS_STRIDE.md` row 3a for results and the failed gate. The replacement task's published H-JEPA l2
+seed42 baseline is recorded in row 4e; the other published models have not been re-baselined on it yet.
 
 Episodes shorter than the clip are not used. Each level's own loss still uses a random crop of
 `history_size + rollout_n` steps of the clip, as before. The level-1 encoder runs only on the frames some
@@ -153,11 +160,16 @@ models (`python -m unittest adaptive_stride.test_stride_heads adaptive_stride.te
   `ColumnTransform` is picklable and reproduces normalization, and `HDF5Dataset` pickles without its open
   h5 handle and reopens on access; a local spawn DataLoader smoke on `cube_single_expert_val` (2 workers,
   two batches of 128) passed;
-- the Stage 4 pick-and-place sampler (`cube_pickplace_centered`) finds pre-grasp starts and released,
+- the Stage 4 pick-and-place samplers: `cube_pickplace_centered` finds pre-grasp starts and released,
   successful placement goals, rejects starts already at the goal, rejects missing columns and too-short
-  episodes, and generated the 50-task seed-42 payload whose goals/starts were checked locally;
-  `test_generate_dataset_eval_trajs.py` plus the existing targeted unit tests pass, and the Cube eval
-  configs compose with the updated task path/offset/budget and horizons.
+  episodes; `cube_pickplace_lift_start` finds lifted/grasped starts (block z >= start + 0.02, gripper
+  contact >= 0.5) and requires a released successful placement 45 steps later with > 0.04 m horizontal
+  start-to-goal displacement. Both generated their 50-task seed-42 payloads whose goals/starts were checked
+  locally; `test_generate_dataset_eval_trajs.py` plus the existing targeted unit tests pass, and the Cube
+  eval configs compose with the updated task path/offset/budget and horizons.
+- the replacement lift-start Cube task has a nonzero published baseline: published H-JEPA l2 seed42 scored
+  46.0 % (23/50, mean success step 29.7) in a diagnostic pass, and the official `orig` rerun is recorded in
+  row 4e (one run; evals are not run-to-run reproducible).
 
 Trained and evaluated: the Cube level-2 stride arms at weights 1.0 / 0.25 / 0.1 (seed 42) trained for 8
 epochs to final checkpoints and scored **2.0 / 2.0 / 12.0 %** with the original planner against the
@@ -173,10 +185,11 @@ Not checked yet:
 - the end-of-training final probing/decoding eval has not been rerun on a GPU checkpoint after the spawn
   fix, so the three completed Cube runs have no `final_probing_decoding_eval/` results;
 - AntMaze stride runs were not started (failed gate; keep the published 5-epoch recipe if ever started);
-- Cube stride 4/8 planning is now possible on the Stage 4 pick-and-place task, but no stride-head model
-  has been trained/evaluated on it yet; published-model baselines on the new task are all 0.0 % (Stage 4b:
-  H-JEPA l2/l3 seeds 42-44, H-JEPA l4 seed 42, HWM l2 seed 42, LeWM flat seed 42), so the task floor needs
-  addressing before detached-head training is informative;
+- Cube stride 4/8 planning is possible on the Stage 4 lift-start carry-and-place task, but no stride-head
+  model has been trained/evaluated on it yet; published H-JEPA l2 seed42 is the only published baseline
+  rerun on the replacement task (row 4e), while the Stage 4b zero-floor baselines (H-JEPA l2/l3 seeds
+  42-44, H-JEPA l4 seed 42, HWM l2 seed 42, LeWM flat seed 42) apply only to the superseded pre-grasp
+  pick-and-place task;
 - multiple devices were not checked, and closed-loop stride planning with trained heads has been run on
   FourRoom only. On one repeated batch all losses fall quickly whatever the quality of the
   representation, so decreasing losses show only that the optimisation is wired correctly.

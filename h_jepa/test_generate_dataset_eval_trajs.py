@@ -100,6 +100,21 @@ class CubePickPlaceSampling(unittest.TestCase):
         )
         self.assertEqual(episodes.size, 0)
 
+    def test_lift_start_samples_held_block_to_successful_placement(self):
+        episodes, starts = gen._candidate_starts(
+            self.cfg,
+            self.dataset,
+            sampling_mode="cube_pickplace_lift_start",
+            goal_offset_steps=60,
+            pickup_height_delta=0.02,
+            pickplace_success_threshold=0.04,
+        )
+        self.assertEqual(episodes.tolist(), [0])
+        self.assertEqual(starts.tolist(), [25])
+        goal = int(starts[0]) + 59
+        self.assertGreaterEqual(goal, 65)
+        self.assertTrue(self.dataset.get_col_data("success")[goal])
+
     def test_missing_columns_are_rejected(self):
         dataset = FakeCubeDataset([episode()])
         dataset.column_names = [

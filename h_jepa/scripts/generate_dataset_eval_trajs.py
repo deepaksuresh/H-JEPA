@@ -24,6 +24,7 @@ SAMPLING_MODES = (
     "cube_pickup_centered",
     "cube_pickup_centered_lift",
     "cube_pickplace_centered",
+    "cube_pickplace_lift_start",
 )
 FILTER_NAMES = ("upright", "moving")
 
@@ -69,8 +70,10 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Candidate sampling mode. The cube modes require "
-            "privileged_block_0_pos; cube_pickplace_centered also requires "
+            "privileged_block_0_pos; the cube_pickplace_* modes also require "
             "privileged_target_block_pos, proprio_gripper_contact, and success. "
+            "cube_pickplace_centered starts before the grasp; "
+            "cube_pickplace_lift_start starts at the first lifted frame. "
             "Defaults to eval.traj_sampling_mode."
         ),
     )
@@ -154,8 +157,8 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=None,
         help=(
-            "Distance to the target below which cube_pickplace_centered "
-            "accepts a placement. Defaults to "
+            "Distance to the target below which cube_pickplace_* modes "
+            "accept a placement. Defaults to "
             "eval.pickplace_success_threshold or 0.04."
         ),
     )
@@ -327,6 +330,8 @@ def _candidate_starts_cube_pickplace_centered(
     goal_offset_steps: int,
     pickup_height_delta: float,
     pickplace_success_threshold: float,
+    *,
+    lift_start: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     required_cols = [
         "privileged_block_0_pos",
@@ -396,25 +401,33 @@ def _candidate_starts_cube_pickplace_centered(
             continue
         place_step = int(placements[0])
 
-        center_step = (grasp_step + place_step) // 2
-        start_step = center_step - midpoint
-        end_step = start_step + goal_offset_steps
-        goal_step = end_step - 1
-        if start_step < 0 or end_step > length:
-            continue
-        if start_step >= grasp_step or goal_step < place_step:
-            continue
+        if lift_start:
+            start_step = lift_step
+            end_step = start_step + goal_offset_steps
+            goal_step = end_step - 1
+            if end_step > length or goal_step < place_step:
+                continue
+            if not ep_contact[start_step]:
+                continue
+        else:
+            center_step = (grasp_step + place_step) // 2
+            start_step = center_step - midpoint
+            end_step = start_step + goal_offset_steps
+            goal_step = end_step - 1
+            if start_step < 0 or end_step > length:
+                continue
+            if start_step >= grasp_step or goal_step < place_step:
+                continue
+            if ep_contact[start_step]:
+                continue
 
-        # The start must not already satisfy the goal, and the goal must be a
-        # released, successful placement (the env's own success threshold is 0.04).
+        # The start must be far enough from the goal horizontally to require a
+        # carry (not just lowering in place), and the goal must be a released,
+        # successful placement (the env's own success threshold is 0.04).
         start_to_goal = float(
-            np.linalg.norm(ep_block[start_step] - ep_block[goal_step])
+            np.linalg.norm(ep_block[start_step, :2] - ep_block[goal_step, :2])
         )
-        if (
-            start_to_goal <= pickplace_success_threshold
-            or ep_success[start_step]
-            or ep_contact[start_step]
-        ):
+        if start_to_goal <= pickplace_success_threshold or ep_success[start_step]:
             continue
         if not (
             ep_success[goal_step]
@@ -449,13 +462,14 @@ def _candidate_starts(
             pickup_height_delta,
             center_on="lift" if sampling_mode == "cube_pickup_centered_lift" else "grasp",
         )
-    if sampling_mode == "cube_pickplace_centered":
+    if sampling_mode in ("cube_pickplace_centered", "cube_pickplace_lift_start"):
         return _candidate_starts_cube_pickplace_centered(
             cfg,
             dataset,
             goal_offset_steps,
             pickup_height_delta,
             pickplace_success_threshold,
+            lift_start=sampling_mode == "cube_pickplace_lift_start",
         )
     raise ValueError(f"Unsupported eval trajectory sampling mode: {sampling_mode}")
 
