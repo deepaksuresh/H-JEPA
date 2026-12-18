@@ -11,13 +11,16 @@ the level's state k steps of the level below ahead. It has its own action encode
 predictor, built with the level's own architecture and `wm.history_size`, and is trained by teacher
 forcing like the level's predictor: from the states z(t), z(t+k), z(t+2k) and, per hop, the k action
 embeddings of the level below pooled by the head's action encoder, it predicts z(t+k), z(t+2k), z(t+3k).
-The loss is the mean squared error against the level's encoded states. By default
-(`stride_heads.detach_encoder: true`) the state embeddings and lower-level action tokens fed to the heads
-(and the head's target) are detached, so the head loss trains only each head's own action encoder, action
-embed and predictor and the backbone encoders receive no gradient from the heads. Setting
-`detach_encoder: false` restores the legacy joint training, where head gradients reach this level's
-encoder and the encoders below. The encoders, each level's own predictor, SIGReg and the main loss are
-unchanged, and a config without `stride_heads` trains exactly as before.
+The loss is the mean squared error against the level's encoded states.
+
+With `detach: true` (set in every `*_strides` config, including AntMaze) a head reads its states and the
+lower level's action embeddings detached: the head losses train only the head's own action encoder and
+predictor, and the rest of the model trains as without heads. Without it (the default for configs that do
+not set the flag, so old checkpoints behave as before), the head losses also reach this level's encoder,
+the encoders below and the lower level's action encoder; models trained that way planned clearly worse
+than H-JEPA on FourRoom and Cube (`EXPERIMENTS_STRIDE.md`, stage 1).
+The encoders, each level's own predictor, SIGReg and the main loss are unchanged, and a config without
+`stride_heads` trains exactly as before.
 
 All of a level's heads are trained in the same step as the model: their losses are computed on the same
 batch and go through one backward pass with the level's own loss. Their forward passes are not merged into
@@ -33,7 +36,7 @@ level2:
   stride_heads:
     strides: [4, 8]   # in steps of the level below; multiples of the level's stride
     weight: 1.0       # split evenly over the level's heads and added to the level's loss
-    detach_encoder: true   # default stop-gradient: head losses train only the head modules; false = legacy joint
+    detach: true      # the head losses do not reach the rest of the model (default: false)
 ```
 
 Each head's loss is logged as `stride<k>_loss_level<L>` (unweighted). The heads are part of the level's
@@ -60,9 +63,10 @@ python main_hjepa.py --config-name cube_hjepa_l3_strides seed=42       # OGBench
 ```
 
 These are `fourroom_hjepa_l{2,3,4}` plus the heads and the longer clip; everything else is inherited.
-The stop-gradient configs write to
-`$HJEPA_HOME/ckpts/fourroom/fourroom_hjepa_l<N>_strides_det/seed42/`. The earlier joint runs remain under
-`..._strides/seed42/`; `DETACH=0` on the wrapper restores that legacy name and behavior.
+The configs set `detach: true`; the run sheet and wrapper pass a `_sg` output name so stop-gradient runs
+write to `$HJEPA_HOME/ckpts/<env>/<env>_hjepa_l<N>_strides_sg/seed<S>/` and never overwrite the earlier
+joint runs under `..._strides/seed<S>/`. `DETACH=0` on the wrapper restores the legacy joint name and
+behavior.
 
 ## Longer clips
 
@@ -118,7 +122,7 @@ has the measurements and the ways to keep 128 clips per update.
 The original planner ignores the heads. `main_hjepa.py` runs it at the end of training; standalone:
 
 ```bash
-CKPT="$HJEPA_HOME/ckpts/fourroom/fourroom_hjepa_l2_strides_det/seed42/fourroom_hjepa_l2_strides_det_object.ckpt"
+CKPT="$HJEPA_HOME/ckpts/fourroom/fourroom_hjepa_l2_strides_sg/seed42/fourroom_hjepa_l2_strides_sg_object.ckpt"
 python eval.py --config-name fourroom_l2 seed=42 policy="$CKPT" output.dir=eval_l2
 ```
 
@@ -148,12 +152,16 @@ models (`python -m unittest adaptive_stride.test_stride_heads adaptive_stride.te
 - the example configs build, every head's loss is finite and decreases over 50 steps on one repeated
   batch, and the head losses alone give gradients in the level's encoder and the encoders below;
 - the sparse level-1 encoding gives the same head inputs as encoding every frame;
+- with `detach: true`, on the real `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l3_strides` and
+  `cube_hjepa_l2_strides` models and random tensors, the head losses give no gradient in any tensor
+  outside the heads (210 to 216 tensors receive one without it), and `main_hjepa.py` runs 6 training
+  steps and 1 validation step with `fourroom_hjepa_l2_strides` on a CPU. No model has been trained with it;
 - strides `[4]` alone work; a stride that is not a multiple of the level's stride and a clip that is too
   short are rejected with the errors above; a forward and backward pass runs with the Push-T, AntMaze and
   Cube configs on random tensors of their shapes;
-- `detach_encoder` config validation works, stop-gradient is the default, and with `detach_encoder: true`
-  (or omitted) the head modules receive nonzero gradients from the head loss while the upper-level encoder
-  and lower-level action encoder get none; with `detach_encoder: false` both get nonzero gradients;
+- `detach` config validation works: with `detach: true` the head modules receive nonzero gradients from
+  the head loss while the upper-level encoder and lower-level action encoder get none; with `detach: false`
+  (or omitted, preserving old checkpoints) both get nonzero gradients;
 - `main_hjepa.py` runs 4 training steps and 1 validation step with `fourroom_hjepa_l2_strides` (CPU,
   32-bit precision) and saves the checkpoint;
 - a saved checkpoint with heads loads in the original planner and in the multi-stride planner with
@@ -183,10 +191,9 @@ decisions and the Hub URLs.
 
 Not checked yet:
 
-- stop-gradient heads are now the default (`detach_encoder: true` in every stride config, wrapper
-  `DETACH=1` default with `_det` run names): unit-tested on CPU (head modules get gradients, backbone
-  encoders get none), but not yet GPU-smoke-tested or trained to completion. `DETACH=0` keeps the legacy
-  joint runs/names;
+- stop-gradient heads (`detach: true` in every stride config, wrapper `DETACH=1` default with `_sg` run
+  names): unit-tested on CPU (head modules get gradients, backbone encoders get none), but not yet trained
+  to completion under `detach: true`. `DETACH=0` keeps the legacy joint runs/names;
 - the end-of-training final probing/decoding eval has not been rerun on a GPU checkpoint after the spawn
   fix, so the three completed Cube runs have no `final_probing_decoding_eval/` results;
 - AntMaze stride runs were not started (failed gate; keep the published 5-epoch recipe if ever started);

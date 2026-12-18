@@ -5,7 +5,7 @@ import unittest
 import torch
 from omegaconf import OmegaConf
 
-from hjepa_utils import _stride_head_detach_encoder, _stride_head_strides, hjepa_forward
+from hjepa_utils import _stride_head_detach, _stride_head_strides, hjepa_forward
 from models.hjepa import HJEPA
 from models.jepa import JEPA, ProjectedEncoder, StridePredictor
 
@@ -25,39 +25,29 @@ class Add(torch.nn.Module):                               # predictor: the next 
         return emb + act
 
 
-def model(strides=(4, 8), predictor=Stay, history=3, detach_encoder=False):
+class Scaled(torch.nn.Module):                            # predictor with one weight: state + w * pooled action
+    def __init__(self):
+        super().__init__()
+        self.w = torch.nn.Parameter(torch.tensor(0.5))
+
+    def forward(self, emb, act):
+        return emb + self.w * act
+
+
+def learned(detach, history=3):
+    """The two-level line with a weight in every module, so that gradients show what the heads reach."""
+    enc, lin = lambda: ProjectedEncoder(torch.nn.Linear(1, 1)), lambda: torch.nn.Linear(1, 1)
+    heads = {str(k): StridePredictor(Sum(), lin(), Scaled(), target_length=history + 1, detach_inputs=detach) for k in (4, 8)}
+    return HJEPA([JEPA(enc(), Scaled(), lin(), level=1, target_length=history + 1),
+                  JEPA(enc(), Scaled(), lin(), Sum(), level=2, temporal_stride=2, target_length=history + 1, stride_heads=heads)])
+
+
+def model(strides=(4, 8), predictor=Stay, history=3):
     """Two levels on a line: the state at level-1 step t is t at both levels; level 2 has stride 2."""
     enc, ident = lambda: ProjectedEncoder(torch.nn.Identity()), torch.nn.Identity
     heads = {str(k): StridePredictor(Sum(), ident(), predictor(), target_length=history + 1) for k in strides}
     return HJEPA([JEPA(enc(), predictor(), ident(), level=1, target_length=history + 1),
-                  JEPA(enc(), predictor(), ident(), Sum(), level=2, temporal_stride=2, target_length=history + 1,
-                       stride_heads=heads, stride_detach_encoder=detach_encoder)])
-
-
-class Scaled(torch.nn.Module):                            # a trainable stub: scale * inner(*args)
-    def __init__(self, inner):
-        super().__init__()
-        self.inner = inner
-        self.scale = torch.nn.Parameter(torch.tensor(1.0))
-
-    def forward(self, *args, **kwargs):
-        return self.scale * self.inner(*args, **kwargs)
-
-
-def grad_model(detach_encoder):
-    """Trainable level-2 encoder, level-1 action encoder and stride-head modules;
-    level 2's predictor is Stay, so the head loss is the only path into the action tokens."""
-    enc, ident = lambda: ProjectedEncoder(torch.nn.Identity()), torch.nn.Identity
-    level2_encoder = torch.nn.Linear(1, 1, bias=False)
-    level1_action_encoder = torch.nn.Linear(1, 1, bias=False)
-    torch.nn.init.constant_(level2_encoder.weight, 1.0)
-    torch.nn.init.constant_(level1_action_encoder.weight, 0.5)  # under-predicts the hop, so the loss is nonzero
-    head = StridePredictor(Scaled(Sum()), Scaled(ident()), Scaled(Add()), target_length=4)
-    return HJEPA([
-        JEPA(enc(), Stay(), ident(), action_encoder=level1_action_encoder, level=1, target_length=4),
-        JEPA(ProjectedEncoder(level2_encoder), Stay(), ident(), Sum(), level=2, temporal_stride=2,
-             target_length=4, stride_heads={"4": head}, stride_detach_encoder=detach_encoder),
-    ])
+                  JEPA(enc(), predictor(), ident(), Sum(), level=2, temporal_stride=2, target_length=history + 1, stride_heads=heads)])
 
 
 def batch(steps, n=2):
@@ -128,31 +118,30 @@ class Loss(unittest.TestCase):
         self.assertEqual(float(out["loss_level2"]), float(out["pred_loss_level2"]))
         self.assertFalse([k for k in logs if "stride" in k])
 
-    def test_detach_encoder_keeps_head_gradients_off_the_backbone(self):
-        for detach in (False, True):
-            m = grad_model(detach)
-            out, _ = self.run_forward(m, config(stride_heads={"strides": [4], "detach_encoder": detach}))
-            head = m.get_level(2).stride_heads["4"]
-            params = {
-                "level2_encoder": m.get_level(2).encoder.encoder.weight,
-                "level1_action_encoder": m.get_level(1).action_encoder.weight,
-                "head_predictor": head.predictor.scale,
-                "head_action_encoder": head.action_encoder.scale,
-                "head_action_embed": head.action_embed.scale,
-            }
-            grads = torch.autograd.grad(
-                out["stride4_loss_level2"], list(params.values()), retain_graph=True, allow_unused=True
-            )
-            grads = dict(zip(params, grads))
-            for name in ("head_predictor", "head_action_encoder", "head_action_embed"):
-                self.assertIsNotNone(grads[name], (detach, name))
-                self.assertGreater(float(grads[name].abs()), 0.0, (detach, name))
-            for name in ("level2_encoder", "level1_action_encoder"):
-                if detach:
-                    self.assertTrue(grads[name] is None or float(grads[name].abs()) == 0.0, name)
-                else:
-                    self.assertIsNotNone(grads[name], name)
-                    self.assertGreater(float(grads[name].abs()), 0.0, name)
+
+class Detach(unittest.TestCase):
+    run_forward = Loss.run_forward
+
+    def grads(self, detach, key):
+        torch.manual_seed(0); m = learned(detach); torch.manual_seed(1)
+        out, _ = self.run_forward(m, config(stride_heads={"strides": [4, 8]}))
+        loss = out[key] if isinstance(key, str) else sum(out[k] for k in key)
+        g = torch.autograd.grad(loss, list(m.parameters()), allow_unused=True)
+        return {n: None if v is None else v.clone() for (n, _), v in zip(m.named_parameters(), g)}
+
+    def test_head_losses_reach_only_the_heads(self):
+        for detach in (True, False):
+            g = self.grads(detach, ("stride4_loss_level2", "stride8_loss_level2"))
+            inside = [v for n, v in g.items() if "stride_heads" in n]
+            outside = [v for n, v in g.items() if "stride_heads" not in n and v is not None and bool(v.abs().sum() > 0)]
+            self.assertTrue(all(v is not None and bool(v.abs().sum() > 0) for v in inside))
+            self.assertEqual(bool(outside), not detach)       # joint training reaches the encoders and the action embedding below
+
+    def test_rest_of_the_model_trains_as_without_heads(self):
+        full, own = self.grads(True, "loss"), self.grads(True, ("loss_level1", "pred_loss_level2"))
+        for n, v in full.items():
+            if "stride_heads" not in n:
+                self.assertTrue(v is own[n] or torch.equal(v, own[n]), n)
 
 
 class Config(unittest.TestCase):
@@ -164,14 +153,12 @@ class Config(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "multiples of the level's stride"):
                 _stride_head_strides(config(stride_heads={"strides": bad}), 2)
 
-    def test_detach_encoder(self):
-        self.assertTrue(_stride_head_detach_encoder(config(), 2))          # stop-gradient is the default
-        self.assertFalse(_stride_head_detach_encoder(config(stride_heads={"strides": [4], "detach_encoder": False}), 2))
-        self.assertTrue(_stride_head_detach_encoder(config(stride_heads={"strides": [4], "detach_encoder": True}), 2))
-        with self.assertRaisesRegex(ValueError, "detach_encoder must be a boolean"):
-            _stride_head_detach_encoder(config(stride_heads={"detach_encoder": "yes"}), 2)
-        self.assertTrue(model(detach_encoder=True).get_level(2).stride_detach_encoder)
-        self.assertFalse(model(detach_encoder=False).get_level(2).stride_detach_encoder)
+    def test_detach(self):
+        self.assertFalse(_stride_head_detach(config(), 2))           # heads saved without the flag behave as before
+        self.assertTrue(_stride_head_detach(config(stride_heads={"strides": [4], "detach": True}), 2))
+        self.assertFalse(_stride_head_detach(config(stride_heads={"strides": [4], "detach": False}), 2))
+        with self.assertRaisesRegex(ValueError, "detach must be a boolean"):
+            _stride_head_detach(config(stride_heads={"detach": "yes"}), 2)
 
     def test_level_requirements(self):
         heads = {"strides": [4]}

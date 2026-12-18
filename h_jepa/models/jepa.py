@@ -119,12 +119,13 @@ class ProjectedPredictor(nn.Module):
 class StridePredictor(nn.Module):
     """Action encoder, action embedding and predictor of one level for hops of one stride."""
 
-    def __init__(self, action_encoder, action_embed, predictor, target_length: int | None = None):
+    def __init__(self, action_encoder, action_embed, predictor, target_length: int | None = None, detach_inputs: bool = False):
         super().__init__()
         self.action_encoder = action_encoder
         self.action_embed = action_embed
         self.predictor = predictor
         self.target_length = None if target_length is None else int(target_length)
+        self.detach_inputs = bool(detach_inputs)
 
     def embed_actions(self, actions, action_mask=None):
         """Pool each hop's lower-level actions into one action embedding
@@ -163,7 +164,6 @@ class JEPA(nn.Module):
         temporal_window_size: int = 1,
         target_length: int | None = None,
         stride_heads: dict | None = None,
-        stride_detach_encoder: bool = False,
     ):
         super().__init__()
 
@@ -177,9 +177,6 @@ class JEPA(nn.Module):
         self.target_length = None if target_length is None else int(target_length)
         # Auxiliary predictors of this level for longer strides, keyed by stride.
         self.stride_heads = nn.ModuleDict(stride_heads or {})
-        # Detach the backbone states and lower-level action tokens fed to the heads,
-        # so their losses train only the head modules (stride_heads.detach_encoder).
-        self.stride_detach_encoder = bool(stride_detach_encoder)
         self.configure_action_queue(action_queue_size)
 
     def _state_windows(

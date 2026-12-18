@@ -7,7 +7,7 @@ defaults:
 - ant_hjepa_l3
 - hub: adastride
 - _self_
-output_model_name: ant_hjepa_l3_strides_det
+output_model_name: ant_hjepa_l3_strides
 data:
   dataset:
     level2:
@@ -18,9 +18,9 @@ level2:
   stride_heads:
     strides: [4, 8]
     weight: 1.0
-    detach_encoder: true
+    detach: true
 level3:
   stride_heads:
     strides: [4, 8]
     weight: 1.0
-    detach_encoder: true
+    detach: true

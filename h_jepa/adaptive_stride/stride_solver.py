@@ -29,6 +29,7 @@ Enabled by a `stride` section in the eval config (planning_eval.build_solver):
   +stride.native=true   no stride predictors at all: every level uses the model's own predictor
                         (a check of this code path against the original planner).
   +stride.parallel=false   plan a level's strides one after another instead of concurrently (same results).
+  +stride.lazy=false       agree mode: plan every stride at every call, instead of a shorter one only when needed.
 """
 import json
 import os
@@ -195,7 +196,7 @@ def build_multi_stride_solver(cfg, model):
     fixed = {as_level(k): int(v) for k, v in fixed.items()} if isinstance(fixed, (dict, DictConfig)) else {level: int(fixed) for level in level_strides}
     print(f'[stride] mode {mode}; strides per level {level_strides}; fixed {fixed if mode == "fixed" else "-"}; thresholds {thresholds or "-"}', flush=True)
     return MultiStrideSolver(solvers, level_models, level_strides=level_strides, mode=mode, fixed=fixed, thresholds=thresholds, log_dir=st.get('log'),
-                             parallel=bool(st.get('parallel', True)))
+                             parallel=bool(st.get('parallel', True)), lazy=bool(st.get('lazy', True)))
 
 
 def choose(plans, hops, units, mode, fixed, thresholds):
@@ -225,10 +226,11 @@ def choose(plans, hops, units, mode, fixed, thresholds):
 
 
 class MultiStrideSolver(HierarchicalSolver):
-    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None, parallel=True):
+    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None, parallel=True, lazy=True):
         super().__init__(level_solvers=level_solvers, level_models=level_models)
         assert mode in ('fixed', 'agree', 'record')
         self.parallel = bool(parallel)                               # plan a level's strides concurrently
+        self.lazy = bool(lazy)                                       # agree mode: plan a shorter stride only when needed
         self.level_strides, self.mode, self.fixed, self.thresholds = dict(level_strides), mode, dict(fixed), dict(thresholds)
         self.n_levels = len(level_models)
         self.cover = {2: 1}                                          # level-1 steps per step of the level below `level`
@@ -296,6 +298,19 @@ class MultiStrideSolver(HierarchicalSolver):
             plans = {k: plan(k) for k in strides}
         return plans, hops, units
 
+    def _plan_agree(self, level, strides, low, *args):
+        """Agree mode: plan the two longest strides, then a shorter one only while some environment's longer strides
+        all disagree. A stride is chosen without the plans below its half stride, so the choice is the same."""
+        order = sorted(strides, reverse=True)
+        plans, hops, units = self._plan(level, order[:2], *args)
+        for k in [*order[2:], None]:
+            chosen, dis = choose(plans, hops, units, 'agree', low, self.thresholds.get(level, {}))
+            if k is None or bool((chosen > min(plans)).all()):
+                break
+            more, more_hops, _ = self._plan(level, [k], *args)
+            plans.update(more); hops.update(more_hops)
+        return plans, hops, units, chosen, dis
+
     def solve(self, info_dict, steps_taken, eval_budget):
         N = self.n_levels
         schedules = self._horizon_schedules(eval_budget=eval_budget)
@@ -321,8 +336,11 @@ class MultiStrideSolver(HierarchicalSolver):
             strides = [k for k in all_strides if k <= max_units] or [low]
             if self.mode == 'fixed':
                 strides = sorted({max([k for k in strides if k <= self.fixed.get(level, low)] or [low])} | ({low} if n > 1 else set()))
-            plans, hops, units = self._plan(level, strides, target, steps, info_dict, obs, steps_taken, eval_budget)
-            chosen, dis = choose(plans, hops, units, self.mode, self.fixed.get(level, low), self.thresholds.get(level, {}))
+            if self.mode == 'agree' and self.lazy:
+                plans, hops, units, chosen, dis = self._plan_agree(level, strides, low, target, steps, info_dict, obs, steps_taken, eval_budget)
+            else:
+                plans, hops, units = self._plan(level, strides, target, steps, info_dict, obs, steps_taken, eval_budget)
+                chosen, dis = choose(plans, hops, units, self.mode, self.fixed.get(level, low), self.thresholds.get(level, {}))
             if self.mode == 'record':                                # disagreements along the longest-stride chain, where every stride fits
                 if cal_target is not target:
                     cal_max = int(torch.div(cal_steps, c, rounding_mode='floor').max())

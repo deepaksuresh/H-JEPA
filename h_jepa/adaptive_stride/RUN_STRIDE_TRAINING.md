@@ -18,6 +18,25 @@ losses also reach the encoders, and ask two things:
 Nothing else in training is changed: the configs are the published `fourroom_hjepa_l2` / `_l3` plus the
 heads and the longer clip they need (4 and 7 changed settings respectively).
 
+## Update 2026-12-19: stop-gradient on the heads
+
+The models trained with this sheet so far plan worse than H-JEPA (`EXPERIMENTS_STRIDE.md`, stage 1), so
+the stride configs now set `stride_heads.detach: true`: the head losses no longer reach the encoders, and
+the rest of the model trains as plain H-JEPA. Please rerun, in this order, with a new output name so the
+earlier models on the Hub are not overwritten (the Hub folder is `<output_model_name>/seed<seed>`), and
+with the batch settings used before:
+
+```bash
+python main_hjepa.py --config-name fourroom_hjepa_l2_strides seed=42 output_model_name=fourroom_hjepa_l2_strides_sg
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 output_model_name=cube_hjepa_l2_strides_sg
+python main_hjepa.py --config-name fourroom_hjepa_l3_strides seed=42 output_model_name=fourroom_hjepa_l3_strides_sg
+```
+
+Evaluations as in sections 4 and 5 with `_sg` in `RUN` and in the checkpoint name (FourRoom: original
+planner, fixed 8, record, agreement; Cube: original planner only). The first number to look at is the
+original planner: it should be back at the plain model's level. `stride_heads.detach=false` on a level
+gives the earlier behaviour.
+
 ## Requirements
 
 The H-JEPA environment of the published runs; branch `qiuyi/stride-training`; `$HJEPA_HOME` with
@@ -32,7 +51,7 @@ python -m unittest -v adaptive_stride.test_stride_heads adaptive_stride.test_str
 ```
 
 18 tests. They cover the heads' geometry, the loss and its weight, that a config without heads is
-untouched, the config checks (including `detach_encoder`), and the planner's stride choice. For the
+untouched, the config checks (including `detach`), and the planner's stride choice. For the
 end-of-training probing-eval DataLoader fix run `python -m unittest -v test_probing_eval_data` (3 tests).
 
 ## 2. GPU smoke (about 2 minutes each)
@@ -191,21 +210,20 @@ catch it because the lock key is `$MODEL-seed$SEED`, derived from the `_w025` su
 Both arms were cancelled and restarted from clean directories with `output_model_name=$MODEL` (which the
 training wrapper now always passes). If you drive an arm by hand, name the directory yourself.
 
-**Stop-gradient stride heads (default).** The weight sweep showed that even `weight: 0.1` damages the
-backbone (Cube original planner 2.0 / 2.0 / 12.0 % against the 64.0 % seed-42 control; stage 3a in
+**Stop-gradient stride heads.** The weight sweep showed that even `weight: 0.1` damages the backbone
+(Cube original planner 2.0 / 2.0 / 12.0 % against the 64.0 % seed-42 control; stage 3a in
 `EXPERIMENTS_STRIDE.md`). Feeding head gradients into the encoders was therefore dropped as the default:
-all stride configs set `level<L>.stride_heads.detach_encoder: true`, which detaches the state embeddings
-and lower-level action tokens fed to the heads (and the head regression target), so head losses train
-only each head's own action encoder, action embed and predictor. The wrapper defaults to `DETACH=1`,
-sets `detach_encoder=true` on every upper level, and appends `_det` to the model name, run dir and Hub
-path. `DETACH=0` explicitly restores the legacy joint training (`detach_encoder=false`) and the old
-unsuffixed names, so existing joint checkpoints stay distinct:
+all stride configs set `level<L>.stride_heads.detach: true`, which detaches the state embeddings and
+lower-level action tokens fed to the heads, so head losses train only each head's own action encoder,
+action embed and predictor. The wrapper defaults to `DETACH=1`, sets `detach=true` on every upper level,
+passes the `_sg` output name so run dir, checkpoint and Hub path stay distinct, and `run_stride_eval.sbatch`
+looks for the same `_sg` model. `DETACH=0` explicitly restores the legacy joint training (`detach=false`)
+and the old unsuffixed names:
 
 ```bash
-ENV=cube LEVEL=2 WEIGHT=0.1 MAX_BATCH=16 ...           # default stop-gradient; run dir ..._w010_det/seed42
+ENV=cube LEVEL=2 WEIGHT=0.1 MAX_BATCH=16 ...           # stop-gradient; run dir ..._w010_sg/seed42
 DETACH=0 ...                                            # legacy joint heads; run dir ..._w010/seed42
-python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42
-# default config already writes cube_hjepa_l2_strides_det/seed42; DETACH=0 names the joint run
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 output_model_name=cube_hjepa_l2_strides_sg
 ```
 
 Three environment-specific cautions, none of them about the model:
@@ -266,6 +284,10 @@ Two cautions when reading a new number against these:
   On 50 tasks, differences below about 13 points between two single runs should not be read as real;
   repeat the evaluation or use more seeds.
 - **FourRoom has little headroom,** above all at 3 levels.
+- **Success at the full budget hides arrival time.** Most successes arrive in the last fifth of the
+  210-step budget, so also compare success within tighter budgets, from the same runs:
+  `python adaptive_stride/success_by_budget.py NAME=$RUN/agree/metrics.yaml NAME2=...` (table for the
+  existing runs in `EXPERIMENTS_STRIDE.md`).
 
 ## Please send back
 
@@ -276,14 +298,15 @@ evaluation above.
 
 ## Status of this code
 
-Stage 3 trained the three Cube level-2 arms (weights 1.0 / 0.25 / 0.1, seed 42) to their final checkpoints
-and evaluated each with the original planner in the mesa container: **2.0 / 2.0 / 12.0 %** against the
-64.0 % seed-42 control (controls 34.0 / 40.0 at seeds 43 / 44). All arms are far below the lowest control,
-so the stage-3 gate failed and **AntMaze was not started** (if ever started, keep its published 5-epoch
-recipe). The four-room stage-1 runs were also trained earlier; see `EXPERIMENTS_STRIDE.md` for every
-result, gate decision and the Hub URLs.
+Stage 3 trained the three joint Cube level-2 arms (weights 1.0 / 0.25 / 0.1, seed 42) to their final
+checkpoints and evaluated each with the original planner in the mesa container: **2.0 / 2.0 / 12.0 %**
+against the 64.0 % seed-42 control on the old task (controls 34.0 / 40.0 at seeds 43 / 44). All arms are
+far below the lowest control, so the stage-3 gate failed and **AntMaze was not started** (if ever started,
+keep its published 5-epoch recipe). Stage 4 replaced the Cube task with the lift-start carry-and-place task
+and re-baselined published H-JEPA l2 seed42 at 46.0 %; see `EXPERIMENTS_STRIDE.md` for every result, gate
+decision and Hub URL.
 
-The Hub upload now works end to end for real runs: all three Cube arms were pushed manually to
+The Hub upload now works end to end for real runs: all three Cube arms were pushed to
 `HJEPA-adastride/checkpoints/cube_hjepa_l2_strides{,_w025,_w010}/seed42` (77 files each, including
 `orig/metrics.yaml`, final `*_object.ckpt` and config; no `.push_check` left). `hub.py` now includes
 `orig/` result files so future Cube/AntMaze runs upload their original-planner metrics too.
@@ -298,10 +321,10 @@ Two code changes came out of these runs:
   h5 handle for spawned workers. Verified by unit tests and a local Cube-validation spawn smoke
   (`num_workers=2`, two batches of 128). No `final_probing_decoding_eval/` output exists for those three
   runs yet; rerun it standalone when those probing/decoding numbers are wanted.
-- **Stop-gradient stride heads are the default (`detach_encoder: true`).** `stride_heads.detach_encoder`
-  detaches head inputs/targets so head modules get gradients while backbone encoder and lower
-  action-encoder gradients are zero; the configs set it `true`, the training wrapper defaults to
-  `DETACH=1` with `_det` run/model names, and `run_stride_eval.sbatch` follows the same default naming.
-  `DETACH=0` explicitly restores legacy joint training and unsuffixed names. Unit-tested on CPU; full
-  l2/l3 seeds 42-44 reruns for FourRoom, AntMaze and Cube are configured for this stop-gradient setup.
-  `README_STRIDE_TRAINING.md` lists what was and was not checked.
+- **Stop-gradient stride heads.** Qiuyi's `stride_heads.detach: true` (set in every `*_strides` config)
+  makes each head read its states and the lower level's action embeddings detached, so only the head
+  modules learn from the head loss. The wrapper defaults to `DETACH=1`, overrides `detach=true` on every
+  upper level and passes the `_sg` run/model name; `run_stride_eval.sbatch` follows the same `_sg` default.
+  `DETACH=0` restores legacy joint training and the unsuffixed names. Unit-tested on CPU; the GPU smoke and
+  l2/l3 seed 42-44 reruns for FourRoom, AntMaze and Cube use this setup. `README_STRIDE_TRAINING.md` lists
+  what was and was not checked.

@@ -24,6 +24,41 @@ Two facts from D1 that shape everything below: a planning evaluation is not repr
 same command gave 9 and then 10 of 10), and the 2-level FourRoom baseline alone moved from 84% to 92%
 across seeds. Differences under about 13 points between two single 50-task runs are not evidence.
 
+## Reading results by arrival time
+
+The 50 published FourRoom tasks are all the same shape: a 76-step expert route with two room crossings
+(36 of the 50 have one door closed), and a budget of 210 steps. Successful runs take 170 to 190 steps, so success at the full
+budget mostly records whether the agent arrived in the last fifth of it, and failures are spread over all
+tasks (in 15 runs no task failed in half of them). The stride-2 planner's lookahead at 2 levels (24 level-1
+steps, 120 environment steps) already covers the route. Re-cutting the same runs at tighter budgets
+(`python adaptive_stride/success_by_budget.py LABEL=RUN/metrics.yaml ...`) separates what ties at 210:
+
+| Success within | 140 | 160 | 180 | 210 | Tasks | Median steps |
+|---|---|---|---|---|---|---|
+| Plain 2-level, original planner (seeds 42-44) | 3% | 23% | 72% | 89% | 150 | 171 |
+| Plain 2-level, agreement | 1% | 18% | 58% | 93% | 150 | 178 |
+| Plain 2-level, fixed 8 | 1% | 7% | 60% | 92% | 150 | 178 |
+| Stride model 2-level, original (seed 42) | 4% | 6% | 20% | 52% | 50 | 187 |
+| Stride model 2-level, agreement | 4% | 10% | 18% | 80% | 50 | 190 |
+| Stride model 2-level, fixed 8 | 4% | 6% | 20% | 82% | 50 | 192 |
+| Stride model 3-level, original (seed 42) | 12% | 26% | 44% | 78% | 50 | 175 |
+| Stride model 3-level, agreement | 6% | 14% | 44% | 86% | 50 | 179 |
+| Stride model 3-level, fixed 8 | 2% | 4% | 24% | 80% | 50 | 188 |
+
+Reading (no significance tests run on these cuts): on the plain models the original planner arrives
+sooner than the long-stride planners, which the full budget hides; the models trained with stride heads
+arrive later than the plain ones under every planner. Report this table with every new result.
+
+### Longer FourRoom routes: not possible, skipped (2026-12-15)
+
+The maze caps route length. With the repo's task generator (60 expert routes per setting): two room
+crossings give 42 to 96 steps (median 65), three crossings with a closed door give 74 to 125 (median 92).
+`--cross-n-rooms 2 --max-steps 110` and `--cross-n-rooms 3 --max-steps 150` accept nothing;
+`--cross-n-rooms 3 --max-steps 110` works. The longest route is about what the stride-2 planner already
+sees at 2 levels (120 steps), so FourRoom cannot test reach beyond the lookahead. Decision: no
+longer-route task sets here; use the arrival-time table on the published tasks, and test reach in a
+larger environment (AntMaze, stage 3). Not tried: giving both planners fewer planning hops.
+
 ## Planned
 
 Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate before it passes.
@@ -32,43 +67,75 @@ Status: `todo`, `running`, `done`, `dropped`. Each stage starts only if the gate
 
 | # | Run | Config | Status | Original planner | Fixed 8 | Agreement | Notes |
 |---|---|---|---|---|---|---|---|
-| 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | **done** (seed 42 only) | **52.0** | **82.0** | **80.0** | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds). Trained at the published 128 clips/update (16x8), 37,779 updates, 7 epochs, 12 h 13 min, 40.1 GiB peak, no OOM. **Original planner clearly below its control**: 52.0 vs 86.0 on the same 50 tasks of the seed-42 no-heads run on disk (paired exact McNemar p = 0.0023; control-only 23, ours-only 6), and 52.0 vs the run sheet's 84 (-32 points = 4.5 SD). Fixed 8 and agreement both recover it: +30 over original (p = 0.00028) and +28 (p = 0.0013), and 82.0 / 80.0 are within noise of the control's 86.0. `rec` 50.0 on its own 10 tasks. Bundle `outbox/stride_training/l2_seed42/`: config.yaml, curves incl. the stride4/stride8 losses, metrics.yaml + stride_log + per-task chunks for every eval. |
-| 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | **done** (seed 42 only) | **78.0** | **80.0** | **86.0** | control: 96.0 +/- 1.1 published (original planner). Trained at 128 clips/update (32x4), 21,412 updates, 7 epochs, 9 h 38 min, 26.1 GiB peak, no OOM. Original 78.0 is 18 points below the published 96.0 (-3.0 SD), but no pair of planners differs on these 50 tasks (exact paired p = 1.000, 0.424, 0.375), so the planner comparison at 3 levels is undecided on one seed. `rec` 90.0 on its own 10 tasks. No no-heads 3-level run is on disk here, so this level has no paired control. Bundle `outbox/stride_training/l3_seed42/`. |
-| 1c | Seeds 43 and 44 of 1a and 1b, if GPUs allow | same | **running** (seed 43 submitted 2026-12-14, 44 behind it) | | | | three seeds make the gate decision much firmer, and it is now the priority: 1a's paired p = 0.0023 on one seed says "harmed", 1b says nothing on its own, and the gate's own rule is three seeds before the conclusion. Measured cost per extra seed: ~12 h 15 min (2 levels) + ~9 h 40 min (3 levels) of training plus ~1 h 20 min of evals each. |
+| 1a | 2 levels, heads 4 and 8 on level 2, seed 42 | `fourroom_hjepa_l2_strides` | done | 52% (26/50) | 82% (41/50) | 80% (40/50) | control: 84 / 90 / 92 (seed 42), 89.3 / 92.0 / 92.7 (three seeds) |
+| 1b | 3 levels, heads 4 and 8 on levels 2 and 3, seed 42 | `fourroom_hjepa_l3_strides` | done | 78% (39/50) | 80% (40/50) | 86% (43/50) | control: 96.0 +/- 1.1 published (original planner) |
+| 1c | Seeds 43 and 44 of 1a | `fourroom_hjepa_l2_strides` | done | 44% (22/50), 36% (18/50) | 56% (28/50), 54% (27/50) | 50% (25/50), 64% (32/50) | |
+| 1d | Seeds 43 and 44 of 1b | `fourroom_hjepa_l3_strides` | done; seed 44 original planner not uploaded | 60% (30/50), - | 70% (35/50), 68% (34/50) | 76% (38/50), 66% (33/50) | |
 
 What it can show: whether training with the heads harms the model (original planner clearly below its
 control), and whether heads trained with the model plan better than ones added afterwards.
 
-**Gate to stage 2 and beyond:** the original planner on the new models is not clearly below its control
+Seed 42 results (Ricardo, 2026-12-12 to 12-14; files in `HJEPA-adastride/checkpoints`, heads from the
+model itself, same planner settings in every arm):
+
+- Trained at batch 16 with 8-step accumulation (2 levels) and batch 32 with 4-step (3 levels) on a 44 GB
+  card, 7 epochs; not the published batch of 128 in one step.
+- The original planner is clearly worse on these models: 32 points below its control at 2 levels, 18
+  below the published figure at 3. Whether the heads or the small batch cause it is not separated (no
+  plain model was trained the same way).
+- The long-stride planners are not: at 2 levels, agreement beats the original planner on 16 tasks and
+  loses on 2, fixed 8 on 16 and 1; agreement against fixed 8 is 3 to 4. At 3 levels the arms are within
+  noise (agreement against original 9 to 5, against fixed 8 4 to 1).
+- Against H-JEPA as published (plain model, original planner): 80% against 84% at 2 levels (same-machine
+  control), 86% against 96% at 3 levels (published control only). Parity within the 13-point bar on one
+  seed; the 3-level row is the weaker one.
+- Agreement chose stride 8 on 46% of level-2 calls at 2 levels; at 3 levels on 64% of level-2 and 37% of
+  level-3 calls.
+- Thresholds came out about ten times smaller than with heads trained afterwards (0.03 and 0.07 at 2
+  levels, against 0.47 and 0.72), so a fixed threshold does not transfer across training regimes.
+
+Three seeds (seeds 43 and 44 in 2026-12-16 and 12-17; same batch settings):
+
+| Model | Original planner | Fixed 8 | Agreement | Control (plain model, original planner) |
+|---|---|---|---|---|
+| 2 levels, 150 tasks | 44% (66) | 64% (96) | 65% (97) | 89.3% same machine; 81.3 +/- 6.7 published |
+| 3 levels, 150 tasks (original: 100) | 69% (69/100) | 73% (109) | 76% (114) | 96.0 +/- 1.1 published |
+
+- 2 levels, paired over 150 tasks: agreement beats the original planner on 39 tasks and loses on 8;
+  agreement against fixed 8 is 13 to 12.
+- Seeds 43 and 44 are well below seed 42 in every arm, so the seed-42 reading (parity within noise) does
+  not hold: with any planner, the models trained with the heads are below H-JEPA as published.
+- Agreement and fixed 8 remain indistinguishable.
+
+**Gate result (2026-12-19): failed.** Models whose heads train the encoders plan worse than H-JEPA, with
+the original planner and with the long-stride planners. Cube shows the same (stage 3, row 3c). Decision:
+stride heads no longer send gradient into the rest of the model (`stride_heads.detach: true`, stage 1').
+Not separated: the small batch (16 with 8-step accumulation), which the stage 1' runs also test.
+
+**Gate as revised 2026-12-15 (superseded by the result above):** the models are trained differently from the original, so the test is no
+longer the original planner on the new models but the new models with the agreement planner against
+H-JEPA as published. On seed 42 that holds within noise; seeds 43 and 44 decide.
+
+**Original gate (superseded):** the original planner on the new models is not clearly below its control
 (not 13 or more points below on a single seed; not significantly below on three). If it is, stop and
 revisit the head loss weight (`stride_heads.weight`, untuned at 1.0) before any further training.
 
-**Gate result, 2026-12-12: at 2 levels it is clearly below, on a paired test.** The original planner scores 52.0 % where the
-same seed and config without heads scores 86.0 % on those same 50 task files (exact McNemar p = 0.0023), and the 3-level run's
-78.0 % is 18 points under the published 96.0 %. So the reading the gate asks for is: training with `stride_heads.weight` = 1.0
-did cost the original planner at 2 levels, while fixed-8 (82.0) and agreement (80.0) planning on the very same weights are back
-within noise of the control. Two explanations survive and one seed cannot separate them - (a) the heads distort the stride-2
-predictor while the long-stride heads are good, which is what the planner results suggest, or (b) the extra loss degrades the
-model and long strides hide it - so the recommendation is 1c before anything beyond stage 1, and a weight below 1.0 if the
-deficit repeats at seeds 43 and 44. For anyone comparing columns across levels: `rec` evaluates 10 tasks, not 50, and the
-episode lists in `metrics.yaml` carry no task ids, so use the per-task chunk JSONs for paired tests.
+### Stage 1': the same with a stop-gradient on the heads (`stride_heads.detach: true`)
 
-**One deviation the 2026-12-12 runs did have, stated precisely because it is the one thing this sheet says accumulation
-cannot equalise.** Both runs kept the published **128 clips per optimizer update** - so the update count and the learning-rate
-horizon match the sheet (37,779 updates at 2 levels, 21,413 at 3, not the doubled schedule that lowering `loader.batch_size`
-alone would have caused). But the update was assembled from micro-batches, `16 x 8` at 2 levels and `32 x 4` at 3, and SIGReg's
-statistics are computed per micro-batch; the no-heads control that 52.0 was compared against trained 128 clips in one backward.
-That is the sheet's own caveat ("SIGReg is then computed on 64 clips at a time, which differs from the published run") one step
-further down, and it means the paired test holds the *schedule* fixed while changing the *granularity of the spread
-regulariser* - so the level-2 deficit could in principle be that effect rather than the heads. What argues against it: the same
-weights scored 82.0 under fixed-8 and 80.0 under agreement planning on those same 50 tasks, inside the control's range, so the
-value function those planners read is not globally worse - the loss is concentrated in the decisions where the trained stride-2
-head is consulted. Whether the two can be separated at all here is a memory question, not a willingness one: the sheet
-extrapolates about 74 GB for a 128-clip backward at 2 levels, which a 95 GiB card should hold, while this cluster's own sizing
-ladder measured 49 GiB *reserved* at 64 clips and stopped there (activation memory grows super-linearly in clips in flight, so
-128 projects nearer 94 GiB). A `BATCH=128 ACCUM=1` attempt on a 6000-96 is therefore the single run that would settle both the
-deficit's cause and whether the published configuration is reachable here; a 300-step memory probe is queued to find out the
-second part cheaply. Seeds 43 and 44 will land on whatever card they get and record their micro-batch again in `.stride_batch`.
+The heads read the level's states and the lower level's action embeddings detached, so the encoders and
+each level's own predictor train as in plain H-JEPA; only the heads' own action encoder and predictor
+learn from the head losses. This is the setting of D1 (heads on a frozen model), trained in one run.
+
+| # | Run | Config, output name | Status | Original planner | Fixed 8 | Agreement |
+|---|---|---|---|---|---|---|
+| 1'a | FourRoom, 2 levels, seed 42 | `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l2_strides_sg` | todo | | | |
+| 1'b | Cube, 2 levels, seed 42 | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg` | todo | | not possible on the published task | not possible |
+| 1'c | FourRoom, 3 levels, seed 42 | `fourroom_hjepa_l3_strides`, `fourroom_hjepa_l3_strides_sg` | todo | | | |
+
+**Gate:** the original planner is back within noise of plain H-JEPA (FourRoom 2 levels: 89.3% same
+machine, 81.3 +/- 6.7 published; 3 levels: 96.0; Cube: 47.3 +/- 2.7), and agreement is not below it. If the
+original planner is still low at the same batch settings, the batch is the cause and the next run is at
+128 clips per step (run sheet, "Batch size and memory", option 1).
 
 **Stage 3 gate result, 2026-12-18: all three Cube weight arms are far below the lowest control, so AntMaze stays blocked.**
 At seed 42 the original planner scores **2.0 %** (w100), **2.0 %** (w025) and **12.0 %** (w010) on the same 50 tasks
@@ -76,7 +143,7 @@ where the no-heads control scores **64.0 %** (other controls 34.0 / 40.0 at seed
 Even w010 is 22 points below the lowest control (34.0) and 52 points below its own seed-42 control, while lowering the
 weight from 1.0 to 0.25 changed nothing. The gate rule is therefore unambiguous: do **not** start AntMaze on this
 result (keep Ant's published 5-epoch recipe if it is ever started). The two remaining routes are (i) the detached /
-frozen-encoder head option (`level<L>.stride_heads.detach_encoder: true`, wrapper `DETACH=1`), which keeps head
+frozen-encoder head option (`level<L>.stride_heads.detach: true`, wrapper `DETACH=1`), which keeps head
 losses out of the backbone, and (ii) Stage 4's longer Cube pick-and-place task, without which Cube stride 4/8 planning
 cannot be judged at all. Joint heads through the encoder are dropped as a default (kept only as an ablation).
 
@@ -135,7 +202,7 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
 | 4b | Baselines of the published Cube models on the new tasks | **done (all tested 0.0)** | Published unchanged Cube checkpoints with the updated Stage 4a eval configs, original planner, 50 tasks each: H-JEPA l2 seeds 42 / 43 / 44 = **0.0 / 0.0 / 0.0 %**; H-JEPA l3 seeds 42 / 43 / 44 = **0.0 / 0.0 / 0.0 %**; H-JEPA l4 seed 42, HWM l2 seed 42 and LeWM flat seed 42 = **0.0 %** (0/50 each; `orig/metrics.yaml` beside each published checkpoint). A 2-task H-JEPA l2 spot check with `level2.horizon: 2` was also 0/2, so the horizon raise is not the obvious cause. HWM l3/l4 and the remaining seeds of H-JEPA l4 / HWM / LeWM were not queued after every completed 50-task run scored 0/50. The new task is a zero floor for the published planners and was replaced in 4d. |
 | 4d | Diagnose the zero floor and replace the Cube task with lift-start carry-and-place | **done** | Diagnostics (H-JEPA l2 seed42, 2 tasks, Stage 4 config/horizon): old pickup under horizon 2 / budget 30 gave 1/2 (task 0 at step 14, matching the old published control), while the same task at budget 120 (h2 or h4) gave 0/2 because the decreasing-horizon schedule stays above horizon 1 longer; pre-grasp pick-place (offset 54 / budget 100) and a 3-step pre-grasp variant (offset 6 cm / budget 100) were 0/2; lift-start carry-and-place was nonzero (offset 45 / budget 100: 2/2 at steps 28 and 31; a 20 cm lateral pair: 1/2; grasp-start 6 cm pair: 1/2). Published Cube planning fails at pre-grasp acquisition on the harder lateral task, not at carry/place. Added `cube_pickplace_lift_start` in `scripts/generate_dataset_eval_trajs.py`: start at the first lifted frame (block z >= start + 0.02, gripper contact >= 0.5); the goal 45 steps later must be post-placement, released, `success=True`, and within 0.04 m of target; horizontal start-goal distance must exceed 0.04 m. Found 195 candidates on `cube_single_expert_val`; seed 42 sampled 50 tasks into `assets/eval_trajs/ogbench/goal_offset_45_pickplace_lift_start_val.pt` (`goal_offset_steps: 45`, `eval_budget: 100`, chunks of 45 frames): starts 30-33, lateral start-goal 0.043-0.482 m (median 0.209), all starts lifted with gripper contact 0.94-1.0 and `success=False`, all goals `success=True`, contact 0, target distance <= 0.022 m. Updated all seven Cube eval configs to the new payload/offset/budget; upper horizons are unchanged (8 level-1 steps at l2/l3 top, 16 at l4). Added the lift-start sampler test (4 sampler tests pass) and the payload SHA256 to `assets/eval_trajs/SHA256SUMS`. A full-50 diagnostic of published H-JEPA l2 seed42 scored **46.0 %** (23/50, mean success step 29.7; one run — evals are not run-to-run reproducible). |
 | 4e | Published baseline on the replacement Cube task | **done** | Official `run_stride_eval.sbatch` `orig` rerun of unchanged published H-JEPA l2 seed42 on the 50 lift-start tasks (`cube-base-l2-s42-lift`, job 57686, 6 shards in the mesa container): **46.0 %** (23/50, mean success step 29.8, evaluation 2696 s), matching the 4d diagnostic pass task-for-task. Metrics are in `data/ckpts/cube/cube_hjepa_l2/seed42/orig/metrics.yaml`; the old pre-grasp 0.0 % result was preserved under `orig_pre_grasp_stage4a`. One run; evals are not run-to-run reproducible and the other published models/seeds have not been rerun on this task. |
-| 4c | Stride-head models on the new tasks, 2 and 3 levels, seeds 42-44 | queued/configured (stop-gradient default) | Rerun l2/l3 for FourRoom, AntMaze and Cube across seeds 42-44 (18 runs) with stop-gradient heads now the default (`detach_encoder: true` in all stride configs, wrapper `DETACH=1` and `_det` names; `DETACH=0` preserves legacy joint runs). Head losses train only the head modules, so the published original-planner control should be preserved while fixed-4/fixed-8 and agreement can now be measured. Evaluate `orig` (no `+stride.*`), with Cube/AntMaze in the mesa container; FourRoom defaults to fixed8/rec/agree. |
+| 4c | Stride-head models on the new tasks, 2 and 3 levels, seeds 42-44 | queued/configured (stop-gradient) | Rerun l2/l3 for FourRoom, AntMaze and Cube across seeds 42-44 (18 runs) with Qiuyi's stop-gradient heads (`stride_heads.detach: true` in all stride configs, wrapper `DETACH=1` and `_sg` names; `DETACH=0` preserves legacy joint runs). Head losses train only the head modules, so the published original-planner control should be preserved while fixed-4/fixed-8 and agreement can now be measured. Evaluate `orig` (no `+stride.*`), with Cube/AntMaze in the mesa container; FourRoom defaults to fixed8/rec/agree. |
 
 ## Not planned for now
 
@@ -154,16 +221,35 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
   thin, recent precedent for dynamics; an earlier variable-length predictor of ours on Cube
   (le-stride-wm) did not get planning to work.
 
+## Open question: the agreement thresholds
+
+A stride fails when its plan lands further from its half-stride plan than a threshold: the 0.7 quantile of
+the disagreements logged in a recording run, per model, level and stride. To decide as more environments
+are added:
+
+- **Does a fixed threshold transfer?** On the three 2-level FourRoom seeds, the 0.7 quantile over the full
+  50-task agreement runs is 0.47, 0.48, 0.47 for stride 4 and 0.76, 0.67, 0.74 for stride 8; the largest
+  disagreements are about 2, roughly the distance between two unrelated latent states. So the measure
+  seems to sit on a common scale across models. Whether the same numbers hold on Cube is unknown; the
+  first Cube recording run will show it. If they do, per-environment calibration can go.
+- **Calibration was noisier than the models.** The thresholds actually used came from 10 tasks per seed:
+  0.36, 0.62, 0.67 for stride 4 and 0.66, 0.74, 0.74 for stride 8. Record on more tasks, or pool seeds.
+- **Is the threshold meaningful?** The 0.7 was fixed in advance and never tuned against outcomes. It is
+  reproducible; it has not been shown that strides failing it would have planned worse.
+- **Relative disagreement** (divide by how far the plan moves from the current state, for a unitless
+  threshold) is an option if the raw scale does not transfer. It cannot be scored from the current logs,
+  which do not record plan movement.
+
 ## Log
 
-- 2026-12-18 (stop-gradient default / Stage 4c rerun): stop-gradient heads are now the default for
-  variable-stride predictors. All `*_strides.yaml` configs set `detach_encoder: true` and name runs
-  `*_strides_det`; `hjepa_utils` defaults `detach_encoder` to true; `run_stride_train.sbatch` defaults
-  `DETACH=1` (suffix `_det`) and `DETACH=0` explicitly restores legacy joint heads/names;
-  `run_stride_eval.sbatch` follows the same naming default. This preserves the existing joint run dirs
-  (`fourroom_hjepa_l{2,3}_strides/seed42-44`, Cube sweep arms). Configured the 18-run rerun matrix:
-  FourRoom/AntMaze/Cube x l2/l3 x seeds 42-44 with `HUB=off`, AntMaze keeping the published 5-epoch
-  25k-episode recipe; unit tests updated for the new default.
+- 2026-12-19: seeds 43 and 44 of stage 1 and the Cube head-weight sweep recorded; stage 1 gate failed.
+  Stop-gradient on the heads added (`stride_heads.detach`, on in the `*_strides` configs); stage 1'
+  defined. Lowering the head weight on Cube (1.0, 0.25, 0.1) did not recover the model.
+- 2026-12-19: integrated Qiuyi's pushed commit `98f63d1` (`stride_heads.detach` / `StridePredictor.detach_inputs`,
+  `_sg` rerun names) with the local AntMaze configs and Stage 4 Cube work. The wrapper/eval harness follow the
+  canonical `detach` key and `_sg` suffix; `hjepa_utils` validates `detach` and defaults it to false only for
+  configs/checkpoints that do not set it. Configured the 18-run rerun matrix: FourRoom/AntMaze/Cube x l2/l3 x
+  seeds 42-44 with `HUB=off`, AntMaze keeping the published 5-epoch 25k-episode recipe.
 - 2026-12-18 (Stage 4d/4e): the pre-grasp Stage 4 pick-place task was a zero floor for every published
   planner tested (row 4b), so it was replaced by the lift-start carry-and-place task (row 4d). Diagnostics
   showed published H-JEPA l2 seed42 can carry and place when starting from the first lifted frame (2/2 on a
@@ -196,8 +282,8 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
   manually). Fixed in `final_probing_decoding_eval.py` by spawning workers, with picklable `ColumnTransform` z-score
   transforms and an `HDF5Dataset.__getstate__`/`__setstate__` that drops the open h5 handle; local cube-validation
   spawn smoke (2 workers, 2 batches of 128) and 14 targeted unit tests pass. No probing results exist yet for these
-  runs; rerun that eval standalone once desired. Added `stride_heads.detach_encoder` (default false) to `hjepa_utils.py`,
-  `models/jepa.py`, `models/hjepa.py` and the run wrapper (`DETACH=1`, suffix `_det`): head states/lower action tokens
+  runs; rerun that eval standalone once desired. Added `stride_heads.detach` (default false) to `hjepa_utils.py`,
+  `models/jepa.py`, `models/hjepa.py` and the run wrapper (`DETACH=1`, suffix `_sg`): head states/lower action tokens
   (and targets) are detached so only head modules learn; unit-tested on CPU, not yet GPU-smoke-tested or trained.
   Stage 4 plan written (4a-4c): longer Cube pick-and-place task from `goal_offset_steps` ~80, budget ~100-120, and a
   generator sampling mode for pre-grasp start / successful goal (the current pickup-centered mode yields <=3 candidates
@@ -208,6 +294,11 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
   goal). Cube eval configs (flat, l2/l3/l4, project variants) point at the new task with offset 80 / budget 120;
   hierarchical upper horizons raised to give l2/l3 8 and l4 16 level-1 steps of top-level lookahead. Stage 4b baselines
   are next; no Cube stride-head evaluation has been rerun on the new task yet.
+- 2026-12-15 (evening): longer FourRoom routes scoped and dropped (the maze caps routes near 125 steps).
+- 2026-12-15 (later): arrival-time table added (`success_by_budget.py`); harder FourRoom task sets (longer
+  routes, closed doors) to be generated with `scripts/generate_fourroom_eval_tasks.py` and evaluated.
+- 2026-12-15: seed 42 of 1a and 1b in from Ricardo (results above). Gate revised: compare the new models
+  with the agreement planner against H-JEPA as published, not the original planner on the new models.
 - 2026-12-14: row 1c started - seeds 43 and 44 of both configs, one seed at a time so the stride experiments never
   hold more than two GPUs while other work is queued; seed 43's level-3 run is training at 32 x 4 = 128 clips/update
   on a 44 GiB card, its level-2 run is racing for one. The controls needed for the gate already exist on disk for
@@ -221,6 +312,11 @@ alone would be honoured on a 24 GiB card and OOM there, which is the difference 
   because they read the size from `.stride_batch`, but any deviation claim sourced from a 3-level job log before
   this date should be re-checked.
 - 2026-12-12: stage 1 trained and evaluated at seed 42 (2 and 3 levels, both to 7 epochs at the published 128 clips/update; no OOM and no batch-size fallback). Rows 1a/1b filled and the gate above written: the original planner is significantly below its paired no-heads control at 2 levels, fixed-8 and agreement are not. Evals used the stride eval harness (50 tasks, 6 shards); the send-back bundles include per-task chunk JSONs so the paired numbers can be recomputed independently.
+- 2026-12-12 (later): open question on the agreement thresholds recorded above.
+- 2026-12-12: agreement mode plans a shorter stride only when the longer ones disagree (`stride.lazy`, same
+  choice). Agreed order for Cube: after the stage 1 gate, train Cube 2 and 3 levels and evaluate both the
+  original planner and the agreement planner on the published task (parity; the task only leaves room for
+  strides 2 and 4), before the task is changed. Owed first: Cube smokes of training and of the planner.
 - 2026-12-11 (later): the planner plans a level's strides concurrently (`stride.parallel`, same results);
   the stride configs push finished runs to `HJEPA-adastride/checkpoints` (`hub.py`). One shared predictor
   for all strides considered and deferred (see "Not planned for now").

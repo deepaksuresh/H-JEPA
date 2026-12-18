@@ -276,26 +276,22 @@ class HJEPA(nn.Module):
 		if not heads:
 			return
 
-		detach_encoder = bool(
-			getattr(self.jepas[level - 1], "stride_detach_encoder", False)
-		)
 		embed = info[f"embed_{level}"]
 		if head_steps is None:
 			head_steps = self._draw_stride_head_steps(level, embed.size(1), embed.device)
 		level_stride, _ = self._level_geometry(level)
-		state_source = embed.detach() if detach_encoder else embed
-		action_source = info[f"action_{level - 1}"]
-		if detach_encoder:
-			action_source = action_source.detach()
 		for stride, head in heads.items():
 			steps = torch.as_tensor(head_steps[stride], device=embed.device)
-			info[f"stride{stride}_embed_{level}"] = state_source.index_select(1, steps)
+			states = embed.index_select(1, steps)
 			actions, action_mask = self.jepas[level - 1]._action_windows(
-				action_source,
+				info[f"action_{level - 1}"],
 				starts=steps[:-1] * level_stride,
 				state_window_size=1,
 				stride=stride,
 			)
+			if getattr(head, "detach_inputs", False):
+				states, actions = states.detach(), actions.detach()
+			info[f"stride{stride}_embed_{level}"] = states
 			info[f"stride{stride}_action_{level}"] = head.embed_actions(actions, action_mask)
 
 	def encode_hierarchical(self, info: dict, sparse_level1_encode: bool = True) -> dict:

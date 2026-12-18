@@ -64,6 +64,13 @@ random generator, so the plans are the same as when planned one after another, w
 level's planning time in agreement mode, where the stride-2 plan is the longest of the three; when many
 evaluation processes already share one GPU it saves little.
 
+In agreement mode a shorter stride is planned only when it is needed: the two longest strides first, then
+the next one down only if some environment's longer strides all disagree (`+stride.lazy=false` plans every
+stride at every call). The stride chosen is the same, since a stride is accepted or rejected without the
+plans below its half stride; a stride that was not planned has no disagreement in the log for that call.
+Strides share no computation otherwise: each predictor jumps its whole stride in one call, and each plan
+is computed once and used both as a candidate and as the reference for the stride above it.
+
 ## Results (FourRoom Distractors, the 50 published tasks)
 
 Two-level models of seeds 42 to 44 with their Experiment 1 level-2 predictors; thresholds from a
