@@ -2,23 +2,34 @@ import torch
 from torch.nn import functional as F
 
 
+def _config_get(config, key, default=None):
+    """Read an optional mapping key without OmegaConf's exception-based get path."""
+    return config[key] if key in config.keys() else default
+
+
 def _loss_components(loss_cfg):
-    components = {name: loss_cfg[name] for name in ("embed", "pixel", "proprio") if name in loss_cfg}
+    keys = loss_cfg.keys()
+    components = {
+        name: loss_cfg[name]
+        for name in ("embed", "pixel", "proprio")
+        if name in keys
+    }
     return components or {"embed": loss_cfg}
 
 
 def _loss_term_enabled(component_cfg, name):
-    if name == "pred" and name not in component_cfg:
+    keys = component_cfg.keys()
+    if name == "pred" and name not in keys:
         return True
-    if name not in component_cfg:
+    if name not in keys:
         return False
-    return bool(component_cfg[name].get("enabled", False))
+    return bool(_config_get(component_cfg[name], "enabled", False))
 
 
 def _loss_term_weight(component_cfg, name):
-    if name == "pred" and name not in component_cfg:
+    if name == "pred" and name not in component_cfg.keys():
         return 1.0
-    return float(component_cfg[name].get("weight", 1.0))
+    return float(_config_get(component_cfg[name], "weight", 1.0))
 
 
 def _component_key(component, level):
@@ -54,7 +65,7 @@ def _pred_component(pred, output, level, component):
 
 def _stride_heads_cfg(cfg, level):
     """The level's stride_heads config block (empty without heads)."""
-    return cfg[f"level{level}"].get("stride_heads") or {}
+    return _config_get(cfg[f"level{level}"], "stride_heads") or {}
 
 
 def _stride_head_detach(cfg, level):
@@ -64,7 +75,7 @@ def _stride_head_detach(cfg, level):
     stride configs set ``detach: true`` for stop-gradient heads, whose losses train only
     their own modules.
     """
-    value = _stride_heads_cfg(cfg, level).get("detach", False)
+    value = _config_get(_stride_heads_cfg(cfg, level), "detach", False)
     if not isinstance(value, bool):
         raise ValueError(
             f"level{level}.stride_heads.detach must be a boolean; got {value!r}."
@@ -75,7 +86,7 @@ def _stride_head_detach(cfg, level):
 def _stride_head_strides(cfg, level):
     """Strides (in steps of the level below) of the level's stride heads; empty without heads."""
     level_cfg = cfg[f"level{level}"]
-    strides = [int(stride) for stride in _stride_heads_cfg(cfg, level).get("strides") or []]
+    strides = [int(stride) for stride in _config_get(_stride_heads_cfg(cfg, level), "strides") or []]
     if not strides:
         _stride_head_detach(cfg, level)  # still validate a mistyped flag
         return strides
@@ -84,11 +95,11 @@ def _stride_head_strides(cfg, level):
             f"level{level}.stride_heads needs a level that pools the actions of the level below "
             "with an action encoder."
         )
-    if int(level_cfg.get("window_size", 1)) != 1 or level_cfg.wm.get("use_proprio", False):
+    if int(_config_get(level_cfg, "window_size", 1)) != 1 or _config_get(level_cfg.wm, "use_proprio", False):
         raise ValueError(
             f"level{level}.stride_heads requires window_size=1 and wm.use_proprio=false at level {level}."
         )
-    level_stride = int(level_cfg.get("stride", 1))
+    level_stride = int(_config_get(level_cfg, "stride", 1))
     if len(set(strides)) != len(strides) or any(
         stride < level_stride or stride % level_stride for stride in strides
     ):
@@ -115,13 +126,13 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
         level_suffix = f"_level{level}"
         level_cfg = cfg[f"level{level}"]
         history_size = int(level_cfg.wm.history_size)
-        rollout_n = int(level_cfg.wm.get("rollout_n", 1))
-        rollout_loss_weight = float(level_cfg.wm.get("rollout_loss_weight", 1.0))
+        rollout_n = int(_config_get(level_cfg.wm, "rollout_n", 1))
+        rollout_loss_weight = float(_config_get(level_cfg.wm, "rollout_loss_weight", 1.0))
         jepa = self.model.get_level(level)
         emb = output[f"embed_{level}"]
         act_emb = output[f"action_{level}"]
 
-        nsteps = level_cfg.wm.get("nsteps", None)
+        nsteps = _config_get(level_cfg.wm, "nsteps", None)
         if nsteps is not None:
             pred_passes = jepa.parallel_unroll(emb, act_emb, int(nsteps))
             pred_emb = pred_passes.mean(dim=0)[:, 1:]
@@ -154,7 +165,9 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             component_emb = output[_component_key(component, level)]
             component_loss = None
             tgt_component = (
-                component_emb.detach() if level_cfg.wm.get("detach_pred_target") else component_emb
+                component_emb.detach()
+                if _config_get(level_cfg.wm, "detach_pred_target", False)
+                else component_emb
             )
 
             if _loss_term_enabled(component_cfg, "pred") and nsteps is not None:
@@ -202,7 +215,7 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             output[f"{component}_loss{level_suffix}"] = component_loss
             level_loss = component_loss if level_loss is None else level_loss + component_loss
 
-        action_sigreg_coeff = float(level_cfg.get("action_sigreg_coeff", 0.0))
+        action_sigreg_coeff = float(_config_get(level_cfg, "action_sigreg_coeff", 0.0))
         if action_sigreg_coeff > 0:
             action_sigreg_loss = getattr(self, _sigreg_module_name("action", level))(
                 act_emb[:, : emb.size(1) - 1].transpose(0, 1)
@@ -210,7 +223,7 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             output[_component_loss_key("sigreg", "action", level_suffix)] = action_sigreg_loss
             level_loss = level_loss + action_sigreg_coeff * action_sigreg_loss
 
-        idm_coeff = float(level_cfg.get("idm_coeff", 0.0))
+        idm_coeff = float(_config_get(level_cfg, "idm_coeff", 0.0))
         if idm_coeff > 0:
             idm_loss = jepa.idm_loss_fn(emb, act_emb)
             output[f"idm_loss{level_suffix}"] = idm_loss
@@ -224,12 +237,14 @@ def hjepa_forward(self, batch, stage, cfg, *, normalize_batch):
             )
             head_tgt = (
                 head_emb.detach()
-                if level_cfg.wm.get("detach_pred_target")
+                if _config_get(level_cfg.wm, "detach_pred_target", False)
                 else head_emb
             )
             head_loss = F.mse_loss(head_pred, head_tgt[:, 1 : history_size + 1])
             output[_component_loss_key(f"stride{stride}", "embed", level_suffix)] = head_loss
-            head_weight = float(level_cfg.get("stride_heads", {}).get("weight", 1.0)) / len(stride_heads)
+            head_weight = float(
+                _config_get(_config_get(level_cfg, "stride_heads", {}), "weight", 1.0)
+            ) / len(stride_heads)
             level_loss = level_loss + head_weight * head_loss
 
         if level_loss is None:
@@ -286,18 +301,18 @@ def create_world_model(cfg):
             queue_size = int(action_encoder_kwargs.pop("queue_size", 0))
             if action_encoder_kwargs.pop("type", "sequence") == "mlp":
                 action_encoder = SequenceMLPEncoder(
-                    temporal_stride=int(level_cfg.get("stride", 1) if stride is None else stride),
+                    temporal_stride=int(_config_get(level_cfg, "stride", 1) if stride is None else stride),
                     **action_encoder_kwargs,
                 )
             else:
                 if stride is not None:
                     # A head pools `stride` actions of the level below per hop.
                     action_encoder_kwargs["max_chunk"] = max(
-                        int(action_encoder_kwargs.get("max_chunk", stride)), stride
+                        int(_config_get(action_encoder_kwargs, "max_chunk", stride)), stride
                     )
                 action_encoder = SequenceEncoder(**action_encoder_kwargs)
 
-        action_embed_kwargs = dict(level_cfg.get("action_embed", {}))
+        action_embed_kwargs = dict(_config_get(level_cfg, "action_embed", {}))
         if action_embed_kwargs.pop("type", None) == "identity":
             action_embed = torch.nn.Identity()
         else:
@@ -317,12 +332,12 @@ def create_world_model(cfg):
 
     for level in range(1, int(cfg.num_levels) + 1):
         level_cfg = cfg[f"level{level}"]
-        target_length = int(level_cfg.wm.history_size) + int(level_cfg.wm.get("rollout_n", 1))
+        target_length = int(level_cfg.wm.history_size) + int(_config_get(level_cfg.wm, "rollout_n", 1))
         stride_head_strides = _stride_head_strides(cfg, level)
         encoder_cfg = dict(level_cfg.encoder)
         encoder_projector_cfg = encoder_cfg.pop("projector")
 
-        if level_cfg.wm.get("use_proprio", False):
+        if _config_get(level_cfg.wm, "use_proprio", False):
             pixel_spec = encoder_cfg.pop("pixel_encoder")
             proprio_spec = encoder_cfg.pop("proprio_encoder")
 
@@ -331,7 +346,7 @@ def create_world_model(cfg):
                 default_patch_size=cfg.patch_size,
                 default_image_size=cfg.img_size,
             )
-            pixel_output_dim = int(pixel_spec["projector"].get("output_dim", hidden_dim))
+            pixel_output_dim = int(_config_get(pixel_spec["projector"], "output_dim", hidden_dim))
             pixel_encoder = ProjectedEncoder(
                 pixel_base_encoder,
                 build_projector(
@@ -350,7 +365,7 @@ def create_world_model(cfg):
                 default_image_size=cfg.img_size,
             )
             proprio_output_dim = int(
-                proprio_spec["projector"].get("output_dim", proprio_encoder_cfg["output_dim"])
+                _config_get(proprio_spec["projector"], "output_dim", proprio_encoder_cfg["output_dim"])
             )
             proprio_encoder = ProjectedEncoder(
                 proprio_base_encoder,
@@ -362,7 +377,7 @@ def create_world_model(cfg):
             )
 
             hidden_dim = int(hidden_dim)
-            embed_dim = int(level_cfg.wm.get("embed_dim", hidden_dim))
+            embed_dim = int(_config_get(level_cfg.wm, "embed_dim", hidden_dim))
             pixel_embed_dims[level] = pixel_output_dim
             proprio_embed_dims[level] = proprio_output_dim
             encoder = FusionEncoder(
@@ -381,7 +396,7 @@ def create_world_model(cfg):
                 default_patch_size=cfg.patch_size,
                 default_image_size=cfg.img_size,
             )
-            embed_dim = int(level_cfg.wm.get("embed_dim", hidden_dim))
+            embed_dim = int(_config_get(level_cfg.wm, "embed_dim", hidden_dim))
             encoder = ProjectedEncoder(
                 base_encoder,
                 build_projector(
@@ -416,13 +431,13 @@ def create_world_model(cfg):
             action_encoder=action_encoder,
             level=level,
             action_queue_size=queue_size,
-            temporal_stride=int(level_cfg.get("stride", 1)),
-            temporal_window_size=int(level_cfg.get("window_size", 1)),
+            temporal_stride=int(_config_get(level_cfg, "stride", 1)),
+            temporal_window_size=int(_config_get(level_cfg, "window_size", 1)),
             target_length=target_length,
             stride_heads=stride_heads,
         )
 
-        if float(level_cfg.get("idm_coeff", 0.0)) > 0:
+        if float(_config_get(level_cfg, "idm_coeff", 0.0)) > 0:
             jepa.idm_loss_fn = InverseDynamicsLoss(
                 InverseDynamicsModel(
                     state_dim=embed_dim,
@@ -449,7 +464,7 @@ def create_world_model(cfg):
                 k: v for k, v in sigreg_cfg.items() if k not in {"enabled", "weight"}
             }
             losses[_sigreg_module_name(component, level)] = SIGReg(**sigreg_kwargs)
-        if float(level_cfg.get("action_sigreg_coeff", 0.0)) > 0:
+        if float(_config_get(level_cfg, "action_sigreg_coeff", 0.0)) > 0:
             losses[_sigreg_module_name("action", level)] = SIGReg()
 
     return world_model, losses

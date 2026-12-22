@@ -144,6 +144,35 @@ class Detach(unittest.TestCase):
                 self.assertTrue(v is own[n] or torch.equal(v, own[n]), n)
 
 
+class NoExceptionReads(unittest.TestCase):
+    def test_optional_reads_avoid_dictconfig_get(self):
+        import inspect
+        from omegaconf.dictconfig import DictConfig
+        import hjepa_utils as U
+
+        self.assertNotIn(".get(", inspect.getsource(U))
+        cfg = config(stride_heads={"strides": [4, 8], "weight": 0.5})
+        OmegaConf.set_struct(cfg, True)
+        original = DictConfig.get
+        calls = []
+
+        def guard(self, key, default=None):
+            calls.append(key)
+            raise AssertionError(f"DictConfig.get called for {key!r}")
+
+        DictConfig.get = guard
+        try:
+            self.assertEqual(_stride_head_strides(cfg, 2), [4, 8])
+            self.assertFalse(_stride_head_detach(cfg, 2))
+            out, _ = Loss.run_forward(Loss(), model(), cfg)
+        finally:
+            DictConfig.get = original
+        self.assertEqual(calls, [])
+        self.assertEqual(float(out["stride4_loss_level2"]), 16.0)
+        self.assertEqual(float(out["stride8_loss_level2"]), 64.0)
+        self.assertEqual(float(out["loss_level2"]), 4.0 + 0.5 / 2 * (16.0 + 64.0))
+
+
 class Config(unittest.TestCase):
     def test_strides(self):
         self.assertEqual(_stride_head_strides(config(), 2), [])
