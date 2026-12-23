@@ -21,50 +21,39 @@ heads and the longer clip they need (4 and 7 changed settings respectively).
 ## Update 2026-12-23: evaluate the stop-gradient models
 
 The stop-gradient models on the Hub (`*_strides_sg_jz`, `*_strides_sg`) have no planning evaluation yet.
-One command evaluates a model: every planner, split over `SHARDS` processes, results beside the checkpoint
-(`orig/`, `fixed8/`, `rec/`, `agree/`, `thresholds.json`). It can be repeated after an interruption.
-It runs the same `eval.py` commands as `run_stride_eval.sbatch` with `MODES`; use whichever fits the cluster
-(the script has no container handling for Cube and AntMaze).
+They are evaluated with `run_stride_eval.sbatch` (section 6), one job per model and seed, with `MODES`
+naming the planners: `orig` (the original planner), `fixed8`, `rec agree` (record on 10 tasks, set the
+thresholds, then agreement):
 
 ```bash
-# bash adaptive_stride/eval_stride_model.sh <env> <levels> <model name> <seed> [planners]
-SHARDS=6 bash adaptive_stride/eval_stride_model.sh fourroom 2 fourroom_hjepa_l2_strides_sg_jz 42 orig
-SHARDS=6 bash adaptive_stride/eval_stride_model.sh cube 2 cube_hjepa_l2_strides_sg_jz 43
+ENV=cube LEVEL=2 MODES="orig fixed8 rec agree" sbatch -J cube-l2-sg experiments/stride_training/run_stride_eval.sbatch
 ```
 
-Planners: `orig` (the original planner), `fixed8`, `agree` (records on 10 tasks and sets the thresholds
-first). Default: all three on FourRoom, `orig` elsewhere. `DRY_RUN=1` prints the commands.
-
-Please run, in this order (planner seed = model seed, done by the script):
+Please run, in this order (planner seed = model seed):
 
 | Order | Model | Seeds | Planners | Compare with (plain H-JEPA, original planner) |
 |---|---|---|---|---|
 | 1 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `orig` | 89.3% on our evaluation, 81.3 +/- 6.7 published |
-| 2 | `cube_hjepa_l2_strides_sg_jz`; `cube_hjepa_l2_strides_sg` | 43, 44; 42 | `"orig fixed8 agree"` | 46.0% (published l2, seed 42, on the lift-start task; stage 4e) |
-| 3 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `"fixed8 agree"` | order 1 |
-| 4 | `fourroom_hjepa_l3_strides_sg_jz` | 43, 44 | all three | 96.0 +/- 1.1 published |
-| 5 | `ant_hjepa_l2_strides_sg_jz`, `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 | `"orig fixed8 agree"` | 39.3 and 73.3 published |
-| 6 | `cube_hjepa_l3_strides_sg_jz` | 42, 43 | `"orig fixed8 agree"` | the published l3 model on the lift-start task (not run yet) |
+| 2 | `cube_hjepa_l2_strides_sg_jz`; `cube_hjepa_l2_strides_sg` | 43, 44; 42 | `orig fixed8 rec agree` | 46.0% (published l2, seed 42, on the lift-start task; stage 4e) |
+| 3 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `fixed8 rec agree` | order 1 |
+| 4 | `fourroom_hjepa_l3_strides_sg_jz` | 43, 44 | `orig fixed8 rec agree` | 96.0 +/- 1.1 published |
+| 5 | `ant_hjepa_l2_strides_sg_jz`, `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 | `orig fixed8 rec agree` | 39.3 and 73.3 published |
+| 6 | `cube_hjepa_l3_strides_sg_jz` | 42, 43 | `orig fixed8 rec agree` | the published l3 model on the lift-start task (not run yet) |
 
 The original planner answers the first question (does the stop-gradient bring the model back to plain
 H-JEPA). Please upload the result folders beside each checkpoint as before. Cube is on the lift-start
 carry-and-place task the eval configs now point to, so the published 47.3 does not apply; the controls
 of seeds 43 and 44 on that task are needed for a three-seed comparison.
 
-The long-stride planner has not run on AntMaze yet (level 1 uses proprioception there). Please try 2 tasks
-first, and send the traceback if it fails:
-
-```bash
-EXTRA="eval.num_eval=2" SHARDS=1 bash adaptive_stride/eval_stride_model.sh ant 2 ant_hjepa_l2_strides_sg_jz 42 fixed8
-```
+The long-stride planner has not run on AntMaze yet (level 1 uses proprioception there). Please try `fixed8` on
+2 tasks first (`eval.num_eval=2`), and send the traceback if it fails.
 
 When reading the AntMaze numbers: at 2 levels level 2 looks 18 level-1 steps ahead, so stride 8 plans 3
 hops (24 steps) and looks further than the original planner; at 3 levels level 2 looks only 4 steps
 ahead, so the long strides act at level 3 only.
 
 On Cube the long strides have little room: the top level looks 8 level-1 steps ahead at 2 levels (stride
-8 is one hop) and 4 level-2 steps at 3 levels. The script was checked by its printed commands and with a stand-in for `python`; it
-has not run a real evaluation.
+8 is one hop) and 4 level-2 steps at 3 levels.
 
 ## Update 2026-12-19: stop-gradient on the heads
 
