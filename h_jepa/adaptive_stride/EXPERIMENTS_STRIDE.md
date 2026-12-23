@@ -132,7 +132,7 @@ learn from the head losses. This is the setting of D1 (heads on a frozen model),
 | 1'b | Cube, 2 levels, seeds 43 and 44 at batch 128, seed 42 at batch 16 with 8-step accumulation | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg_jz` and `cube_hjepa_l2_strides_sg` | trained; evaluation pending | | not possible on the published task | not possible |
 | 1'c | FourRoom, 3 levels, seeds 43 and 44, batch 128 | `fourroom_hjepa_l3_strides`, `fourroom_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | | |
 | 1'd | Cube, 3 levels, seeds 42 and 43 at batch 128, seed 44 at batch 32 with 4-step accumulation | `cube_hjepa_l3_strides`, `cube_hjepa_l3_strides_sg_jz` and `cube_hjepa_l3_strides_sg` | trained; evaluation pending | | not possible | not possible |
-| 1'e | AntMaze, 2 and 3 levels, seeds 42-44, batch 128 | configs not on the remote, `ant_hjepa_l2_strides_sg_jz` and `ant_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | not run there yet | not run there yet |
+| 1'e | AntMaze, 2 and 3 levels, seeds 42-44, batch 128 | configs not on the remote, `ant_hjepa_l2_strides_sg_jz` and `ant_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | requested; planner not yet run there | requested; planner not yet run there |
 
 Trained by Ricardo (2026-12-21 to 12-23; the batch-128 models on single H100 cards on Jean Zay), at commit
 `1660c27`, which is not on the remote. What to evaluate, in order, and the one command per model
@@ -248,6 +248,8 @@ are added:
 
 ## Log
 
+- 2026-12-23 (later): fixed 8 and agreement on AntMaze added to the evaluation list, without a smoke on
+  our side; the planner has not run there before.
 - 2026-12-23: 17 stop-gradient models on the Hub (FourRoom, Cube, AntMaze; 2 and 3 levels), none evaluated
   in planning. `eval_stride_model.sh` and an ordered evaluation list added to the run sheet.
 - 2026-12-19: seeds 43 and 44 of stage 1 and the Cube head-weight sweep recorded; stage 1 gate failed.

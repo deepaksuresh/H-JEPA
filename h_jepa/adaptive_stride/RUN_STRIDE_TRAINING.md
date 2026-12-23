@@ -41,7 +41,7 @@ Please run, in this order (planner seed = model seed, done by the script):
 | 2 | `cube_hjepa_l2_strides_sg_jz`; `cube_hjepa_l2_strides_sg` | 43, 44; 42 | `orig` | 47.3 +/- 2.7 published |
 | 3 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `"fixed8 agree"` | order 1 |
 | 4 | `fourroom_hjepa_l3_strides_sg_jz` | 43, 44 | all three | 96.0 +/- 1.1 published |
-| 5 | `ant_hjepa_l2_strides_sg_jz`, `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 | `orig` | 39.3 and 73.3 published |
+| 5 | `ant_hjepa_l2_strides_sg_jz`, `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 | `"orig fixed8 agree"` | 39.3 and 73.3 published |
 | 6 | `cube_hjepa_l3_strides_sg_jz` | 42, 43 | `orig` | the published 3-level Cube figure |
 
 Orders 1 and 2 answer the first question (does the stop-gradient bring the model back to plain H-JEPA) and
@@ -49,8 +49,18 @@ are short. Please upload the result folders beside each checkpoint as before. Tw
 models were trained at commit `1660c27`, which is not on the remote, and the AntMaze stride configs are
 not either; please push both to `qiuyi/stride-training`.
 
-Not asked for yet: the long-stride planners on AntMaze (never run there) and on Cube (the published task is
-4 level-1 steps long). The script was checked by its printed commands and with a stand-in for `python`; it
+The long-stride planner has not run on AntMaze yet (level 1 uses proprioception there). Please try 2 tasks
+first, and send the traceback if it fails:
+
+```bash
+EXTRA="eval.num_eval=2" SHARDS=1 bash adaptive_stride/eval_stride_model.sh ant 2 ant_hjepa_l2_strides_sg_jz 42 fixed8
+```
+
+When reading the AntMaze numbers: at 2 levels level 2 looks 18 level-1 steps ahead, so stride 8 plans 3
+hops (24 steps) and looks further than the original planner; at 3 levels level 2 looks only 4 steps
+ahead, so the long strides act at level 3 only.
+
+Not asked for yet: the long-stride planners on Cube (the published task is 4 level-1 steps long). The script was checked by its printed commands and with a stand-in for `python`; it
 has not run a real evaluation.
 
 ## Update 2026-12-19: stop-gradient on the heads
