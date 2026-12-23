@@ -23,6 +23,8 @@ heads and the longer clip they need (4 and 7 changed settings respectively).
 The stop-gradient models on the Hub (`*_strides_sg_jz`, `*_strides_sg`) have no planning evaluation yet.
 One command evaluates a model: every planner, split over `SHARDS` processes, results beside the checkpoint
 (`orig/`, `fixed8/`, `rec/`, `agree/`, `thresholds.json`). It can be repeated after an interruption.
+It runs the same `eval.py` commands as `run_stride_eval.sbatch` with `MODES`; use whichever fits the cluster
+(the script has no container handling for Cube and AntMaze).
 
 ```bash
 # bash adaptive_stride/eval_stride_model.sh <env> <levels> <model name> <seed> [planners]
@@ -38,16 +40,16 @@ Please run, in this order (planner seed = model seed, done by the script):
 | Order | Model | Seeds | Planners | Compare with (plain H-JEPA, original planner) |
 |---|---|---|---|---|
 | 1 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `orig` | 89.3% on our evaluation, 81.3 +/- 6.7 published |
-| 2 | `cube_hjepa_l2_strides_sg_jz`; `cube_hjepa_l2_strides_sg` | 43, 44; 42 | `orig` | 47.3 +/- 2.7 published |
+| 2 | `cube_hjepa_l2_strides_sg_jz`; `cube_hjepa_l2_strides_sg` | 43, 44; 42 | `"orig fixed8 agree"` | 46.0% (published l2, seed 42, on the lift-start task; stage 4e) |
 | 3 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `"fixed8 agree"` | order 1 |
 | 4 | `fourroom_hjepa_l3_strides_sg_jz` | 43, 44 | all three | 96.0 +/- 1.1 published |
 | 5 | `ant_hjepa_l2_strides_sg_jz`, `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 | `"orig fixed8 agree"` | 39.3 and 73.3 published |
-| 6 | `cube_hjepa_l3_strides_sg_jz` | 42, 43 | `orig` | the published 3-level Cube figure |
+| 6 | `cube_hjepa_l3_strides_sg_jz` | 42, 43 | `"orig fixed8 agree"` | the published l3 model on the lift-start task (not run yet) |
 
-Orders 1 and 2 answer the first question (does the stop-gradient bring the model back to plain H-JEPA) and
-are short. Please upload the result folders beside each checkpoint as before. Two more requests: the
-models were trained at commit `1660c27`, which is not on the remote, and the AntMaze stride configs are
-not either; please push both to `qiuyi/stride-training`.
+The original planner answers the first question (does the stop-gradient bring the model back to plain
+H-JEPA). Please upload the result folders beside each checkpoint as before. Cube is on the lift-start
+carry-and-place task the eval configs now point to, so the published 47.3 does not apply; the controls
+of seeds 43 and 44 on that task are needed for a three-seed comparison.
 
 The long-stride planner has not run on AntMaze yet (level 1 uses proprioception there). Please try 2 tasks
 first, and send the traceback if it fails:
@@ -60,7 +62,8 @@ When reading the AntMaze numbers: at 2 levels level 2 looks 18 level-1 steps ahe
 hops (24 steps) and looks further than the original planner; at 3 levels level 2 looks only 4 steps
 ahead, so the long strides act at level 3 only.
 
-Not asked for yet: the long-stride planners on Cube (the published task is 4 level-1 steps long). The script was checked by its printed commands and with a stand-in for `python`; it
+On Cube the long strides have little room: the top level looks 8 level-1 steps ahead at 2 levels (stride
+8 is one hop) and 4 level-2 steps at 3 levels. The script was checked by its printed commands and with a stand-in for `python`; it
 has not run a real evaluation.
 
 ## Update 2026-12-19: stop-gradient on the heads

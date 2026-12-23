@@ -129,13 +129,13 @@ learn from the head losses. This is the setting of D1 (heads on a frozen model),
 | # | Run | Config, output name | Status | Original planner | Fixed 8 | Agreement |
 |---|---|---|---|---|---|---|
 | 1'a | FourRoom, 2 levels, seeds 42-44, batch 128 | `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l2_strides_sg_jz` | trained; evaluation pending | | | |
-| 1'b | Cube, 2 levels, seeds 43 and 44 at batch 128, seed 42 at batch 16 with 8-step accumulation | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg_jz` and `cube_hjepa_l2_strides_sg` | trained; evaluation pending | | not possible on the published task | not possible |
+| 1'b | Cube, 2 levels, seeds 43 and 44 at batch 128, seed 42 at batch 16 with 8-step accumulation | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg_jz` and `cube_hjepa_l2_strides_sg` | trained; evaluation pending | | requested (lift-start task) | requested |
 | 1'c | FourRoom, 3 levels, seeds 43 and 44, batch 128 | `fourroom_hjepa_l3_strides`, `fourroom_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | | |
-| 1'd | Cube, 3 levels, seeds 42 and 43 at batch 128, seed 44 at batch 32 with 4-step accumulation | `cube_hjepa_l3_strides`, `cube_hjepa_l3_strides_sg_jz` and `cube_hjepa_l3_strides_sg` | trained; evaluation pending | | not possible | not possible |
-| 1'e | AntMaze, 2 and 3 levels, seeds 42-44, batch 128 | configs not on the remote, `ant_hjepa_l2_strides_sg_jz` and `ant_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | requested; planner not yet run there | requested; planner not yet run there |
+| 1'd | Cube, 3 levels, seeds 42 and 43 at batch 128, seed 44 at batch 32 with 4-step accumulation | `cube_hjepa_l3_strides`, `cube_hjepa_l3_strides_sg_jz` and `cube_hjepa_l3_strides_sg` | trained; evaluation pending | | requested (lift-start task) | requested |
+| 1'e | AntMaze, 2 and 3 levels, seeds 42-44, batch 128 | `ant_hjepa_l2_strides` and `ant_hjepa_l3_strides`, `ant_hjepa_l2_strides_sg_jz` and `ant_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | requested; planner not yet run there | requested; planner not yet run there |
 
 Trained by Ricardo (2026-12-21 to 12-23; the batch-128 models on single H100 cards on Jean Zay), at commit
-`1660c27`, which is not on the remote. What to evaluate, in order, and the one command per model
+`1660c27`. Cube is evaluated on the lift-start task of stage 4, where long strides fit. What to evaluate, in order, and the one command per model
 (`eval_stride_model.sh`): `RUN_STRIDE_TRAINING.md`, update of 2026-12-23.
 
 **Gate:** the original planner is back within noise of plain H-JEPA (FourRoom 2 levels: 89.3% same
