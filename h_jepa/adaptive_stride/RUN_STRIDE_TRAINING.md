@@ -18,6 +18,41 @@ losses also reach the encoders, and ask two things:
 Nothing else in training is changed: the configs are the published `fourroom_hjepa_l2` / `_l3` plus the
 heads and the longer clip they need (4 and 7 changed settings respectively).
 
+## Update 2026-12-23: evaluate the stop-gradient models
+
+The stop-gradient models on the Hub (`*_strides_sg_jz`, `*_strides_sg`) have no planning evaluation yet.
+One command evaluates a model: every planner, split over `SHARDS` processes, results beside the checkpoint
+(`orig/`, `fixed8/`, `rec/`, `agree/`, `thresholds.json`). It can be repeated after an interruption.
+
+```bash
+# bash adaptive_stride/eval_stride_model.sh <env> <levels> <model name> <seed> [planners]
+SHARDS=6 bash adaptive_stride/eval_stride_model.sh fourroom 2 fourroom_hjepa_l2_strides_sg_jz 42 orig
+SHARDS=6 bash adaptive_stride/eval_stride_model.sh cube 2 cube_hjepa_l2_strides_sg_jz 43
+```
+
+Planners: `orig` (the original planner), `fixed8`, `agree` (records on 10 tasks and sets the thresholds
+first). Default: all three on FourRoom, `orig` elsewhere. `DRY_RUN=1` prints the commands.
+
+Please run, in this order (planner seed = model seed, done by the script):
+
+| Order | Model | Seeds | Planners | Compare with (plain H-JEPA, original planner) |
+|---|---|---|---|---|
+| 1 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `orig` | 89.3% on our evaluation, 81.3 +/- 6.7 published |
+| 2 | `cube_hjepa_l2_strides_sg_jz`; `cube_hjepa_l2_strides_sg` | 43, 44; 42 | `orig` | 47.3 +/- 2.7 published |
+| 3 | `fourroom_hjepa_l2_strides_sg_jz` | 42, 43, 44 | `"fixed8 agree"` | order 1 |
+| 4 | `fourroom_hjepa_l3_strides_sg_jz` | 43, 44 | all three | 96.0 +/- 1.1 published |
+| 5 | `ant_hjepa_l2_strides_sg_jz`, `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 | `orig` | 39.3 and 73.3 published |
+| 6 | `cube_hjepa_l3_strides_sg_jz` | 42, 43 | `orig` | the published 3-level Cube figure |
+
+Orders 1 and 2 answer the first question (does the stop-gradient bring the model back to plain H-JEPA) and
+are short. Please upload the result folders beside each checkpoint as before. Two more requests: the
+models were trained at commit `1660c27`, which is not on the remote, and the AntMaze stride configs are
+not either; please push both to `qiuyi/stride-training`.
+
+Not asked for yet: the long-stride planners on AntMaze (never run there) and on Cube (the published task is
+4 level-1 steps long). The script was checked by its printed commands and with a stand-in for `python`; it
+has not run a real evaluation.
+
 ## Update 2026-12-19: stop-gradient on the heads
 
 The models trained with this sheet so far plan worse than H-JEPA (`EXPERIMENTS_STRIDE.md`, stage 1), so
