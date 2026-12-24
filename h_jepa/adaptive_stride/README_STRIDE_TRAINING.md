@@ -34,7 +34,7 @@ Inside a level's block of the training config:
 ```yaml
 level2:
   stride_heads:
-    strides: [4, 8]   # in steps of the level below; multiples of the level's stride
+    strides: [4, 8]   # in steps of the level below; longer than the level's stride
     weight: 1.0       # split evenly over the level's heads and added to the level's loss
     detach: true      # the head losses do not reach the rest of the model (default: false)
 ```
@@ -44,10 +44,12 @@ module (`model.get_level(L).stride_heads`), so they use the level's learning rat
 object checkpoint.
 
 Requirements, checked when the model is built: the level is an upper level with an action encoder,
-`window_size: 1` and `wm.use_proprio: false`; every stride is a multiple of the level's stride (a head's
-states are taken from the level's existing sequence, before the level's random crop).
+`window_size: 1` and `wm.use_proprio: false`; every stride is longer than the level's stride. For a multiple
+of the level's stride a head's states are taken from the level's existing sequence, before the level's
+random crop; for any other stride (3 with a level stride of 2) the level's encoder is applied to the
+states of the level below at the head's steps.
 
-A stride-k head needs `history_size * k / stride + 1` steps of its level, which must be set as the
+A stride-k head needs `history_size * k / stride` (rounded up) `+ 1` steps of its level, which must be set as the
 level's dataset clip length (`data.dataset.level<L>.num_steps`); the example configs compute it from the
 strides. If a batch is shorter, training stops with an error that states the required and the available
 length.
@@ -136,6 +138,12 @@ python eval.py $C output.dir=fixed8 +stride.mode=fixed +stride.fixed=8
 # 3 levels: --config-name fourroom_l3 ... +stride.heads.level2=model +stride.heads.level3=model
 ```
 
+With strides 2 and 3 (`+stride.strides=[2,3]`, a stride-3 head on the level), `agree` compares stride 3
+with the level below instead of a half stride: the level below plans to the stride-2 plan's first subgoal
+and on toward its second, and its state 3 steps in, encoded by the level, is the reference for the
+stride-3 subgoal (`MultiStrideSolver._below_reference`). `record` logs that disagreement, so
+`stride_thresholds.py` is used as before.
+
 `record` and `agree` work as with Experiment 1 heads. As there, the planner reads `config.yaml` and
 `normalizer.pt` beside the checkpoint and builds each head's action prior at start-up from the training
 file (`stride.train_h5` to override). The planner rolls a head out from one state; a head trained with
@@ -156,7 +164,11 @@ models (`python -m unittest adaptive_stride.test_stride_heads adaptive_stride.te
   `cube_hjepa_l2_strides` models and random tensors, the head losses give no gradient in any tensor
   outside the heads (210 to 216 tensors receive one without it), and `main_hjepa.py` runs 6 training
   steps and 1 validation step with `fourroom_hjepa_l2_strides` on a CPU. No model has been trained with it;
-- strides `[4]` alone work; a stride that is not a multiple of the level's stride and a clip that is too
+- strides off the level's steps (2026-12-25): with strides `[4, 8]` the old and the new code give identical
+  outputs on the real 2- and 3-level FourRoom architectures (same random draws, sparse and dense level-1
+  encoding); with `[3]` and `detach: true` no tensor outside the heads receives a gradient, and
+  `main_hjepa.py` runs 6 training steps at 2 and 3 levels on a CPU. No model has been trained with stride 3;
+- strides `[4]` alone work; a stride not longer than the level's stride and a clip that is too
   short are rejected with the errors above; a forward and backward pass runs with the Push-T, AntMaze and
   Cube configs on random tensors of their shapes;
 - `detach` config validation works: with `detach: true` the head modules receive nonzero gradients from

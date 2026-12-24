@@ -100,12 +100,10 @@ def _stride_head_strides(cfg, level):
             f"level{level}.stride_heads requires window_size=1 and wm.use_proprio=false at level {level}."
         )
     level_stride = int(_config_get(level_cfg, "stride", 1))
-    if len(set(strides)) != len(strides) or any(
-        stride < level_stride or stride % level_stride for stride in strides
-    ):
+    if len(set(strides)) != len(strides) or any(stride <= level_stride for stride in strides):
         raise ValueError(
-            f"level{level}.stride_heads.strides must be distinct multiples of the level's stride "
-            f"({level_stride}), so that a head's states lie on the level's time steps; got {strides}."
+            f"level{level}.stride_heads.strides must be distinct and longer than the level's stride "
+            f"({level_stride}); got {strides}."
         )
     return strides
 

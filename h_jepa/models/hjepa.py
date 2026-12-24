@@ -149,23 +149,39 @@ class HJEPA(nn.Module):
 		heads = getattr(self.jepas[level - 1], "stride_heads", {})
 		return {int(stride): head for stride, head in heads.items()}
 
-	def _draw_stride_head_steps(self, level: int, seq_len: int, device) -> dict:
-		"""For each stride head of this level, draw the time steps of the level's
-		uncropped sequence it trains on: target_length states one head stride
-		apart, at a random offset."""
-		level_stride, _ = self._level_geometry(level)
+	def _draw_stride_head_steps(self, level: int, seq_len: int, lower_len: int, device) -> dict:
+		"""For each stride head of this level, draw the steps of the level below it
+		trains on: target_length steps one head stride apart, at a random offset.
+		A stride that is a multiple of the level's stride lands on the level's own steps."""
+		level_stride, window = self._level_geometry(level)
 		head_steps = {}
 		for stride, head in self._stride_heads(level).items():
-			hop = stride // level_stride
-			span = (int(head.target_length) - 1) * hop + 1
-			if seq_len < span:
-				raise ValueError(
-					f"The stride-{stride} head of level {level} needs {span} level-{level} "
-					f"steps, but the clip has only {seq_len}; "
-					f"set data.dataset.level{level}.num_steps to at least {span}."
-				)
-			start = self._draw_crop_start(seq_len, span, device)
-			head_steps[stride] = list(range(start, start + span, hop))
+			hops = int(head.target_length) - 1
+			if stride % level_stride == 0:
+				hop = stride // level_stride
+				span = hops * hop + 1
+				if seq_len < span:
+					raise ValueError(
+						f"The stride-{stride} head of level {level} needs {span} level-{level} "
+						f"steps, but the clip has only {seq_len}; "
+						f"set data.dataset.level{level}.num_steps to at least {span}."
+					)
+				start = self._draw_crop_start(seq_len, span, device) * level_stride
+			else:
+				if window != 1:
+					raise ValueError(
+						f"The stride-{stride} head of level {level} is not a multiple of the level's "
+						f"stride {level_stride}, which needs window_size 1 (got {window})."
+					)
+				span = hops * stride + 1
+				if lower_len < span:
+					raise ValueError(
+						f"The stride-{stride} head of level {level} needs {span} level-{level - 1} "
+						f"steps, but the clip has only {lower_len}; "
+						f"set data.dataset.level{level}.num_steps to at least {-(-(span - 1) // level_stride) + 1}."
+					)
+				start = self._draw_crop_start(lower_len, span, device)
+			head_steps[stride] = list(range(start, start + hops * stride + 1, stride))
 		return head_steps
 
 	def _draw_crops_and_level1_frames(self, seq_len: int, max_level: int, device):
@@ -192,9 +208,13 @@ class HJEPA(nn.Module):
 
 		head_steps = {}
 		for level in range(2, max_level + 1):
-			head_steps[level] = self._draw_stride_head_steps(level, lengths[level], device)
-			for steps in head_steps[level].values():
-				kept[level].update(steps)
+			head_steps[level] = self._draw_stride_head_steps(level, lengths[level], lengths[level - 1], device)
+			level_stride, _ = self._level_geometry(level)
+			for stride, steps in head_steps[level].items():
+				if stride % level_stride == 0:
+					kept[level].update(t // level_stride for t in steps)
+				else:
+					kept[level - 1].update(steps)
 
 		needed = set(kept[max_level])
 		for level in range(max_level, 1, -1):
@@ -267,10 +287,17 @@ class HJEPA(nn.Module):
 				)
 			info[output_key] = value
 
+	def _encode_level_states(self, info: dict, level: int, steps: torch.Tensor) -> torch.Tensor:
+		"""This level's states at the given steps of the level below (window size 1)."""
+		key = self._get_level_input_key(level)
+		states = info[key].index_select(1, steps)
+		return self.jepas[level - 1].encoder.encode_info({key: states}, key=key)["embed"].unflatten(0, (states.size(0), -1))
+
 	def _encode_stride_heads(self, info: dict, level: int, head_steps: dict | None) -> None:
-		"""Store each stride head's training inputs: stride{k}_embed_{level}, its
-		states taken from the level's uncropped sequence at head_steps (drawn here
-		if None), and stride{k}_action_{level}, per hop the k action embeddings of
+		"""Store each stride head's training inputs: stride{k}_embed_{level}, the
+		level's states at head_steps (steps of the level below, drawn here if None;
+		taken from the level's uncropped sequence when they lie on it, encoded
+		otherwise), and stride{k}_action_{level}, per hop the k action embeddings of
 		the level below pooled by the head's own action encoder."""
 		heads = self._stride_heads(level)
 		if not heads:
@@ -278,14 +305,18 @@ class HJEPA(nn.Module):
 
 		embed = info[f"embed_{level}"]
 		if head_steps is None:
-			head_steps = self._draw_stride_head_steps(level, embed.size(1), embed.device)
+			lower_len = info[self._get_level_input_key(level)].size(1)
+			head_steps = self._draw_stride_head_steps(level, embed.size(1), lower_len, embed.device)
 		level_stride, _ = self._level_geometry(level)
 		for stride, head in heads.items():
 			steps = torch.as_tensor(head_steps[stride], device=embed.device)
-			states = embed.index_select(1, steps)
+			if stride % level_stride == 0:
+				states = embed.index_select(1, steps // level_stride)
+			else:
+				states = self._encode_level_states(info, level, steps)
 			actions, action_mask = self.jepas[level - 1]._action_windows(
 				info[f"action_{level - 1}"],
-				starts=steps[:-1] * level_stride,
+				starts=steps[:-1],
 				state_window_size=1,
 				stride=stride,
 			)

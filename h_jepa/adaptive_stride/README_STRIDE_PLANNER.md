@@ -68,6 +68,10 @@ In agreement mode a shorter stride is planned only when it is needed: the two lo
 the next one down only if some environment's longer strides all disagree (`+stride.lazy=false` plans every
 stride at every call). The stride chosen is the same, since a stride is accepted or rejected without the
 plans below its half stride; a stride that was not planned has no disagreement in the log for that call.
+
+A stride whose half is not among the level's strides (3 with `+stride.strides=[2,3]`) is compared with the
+level below instead: `README_STRIDE_TRAINING.md`, "Evaluating the checkpoint".
+
 Strides share no computation otherwise: each predictor jumps its whole stride in one call, and each plan
 is computed once and used both as a candidate and as the reference for the stride above it.
 

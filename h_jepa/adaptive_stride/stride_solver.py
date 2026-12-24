@@ -11,8 +11,10 @@ each planning with the planner's own cost (JEPA.criterion) and solver settings. 
   2. one stride is chosen (stride.mode):
        fixed   the largest stride <= stride.fixed that fits;
        agree   the longest stride whose first landing point is within stride.thresholds[level][k] (mean
-               squared latent distance) of where the half-stride plan is after two hops; the shortest
-               stride always qualifies;
+               squared latent distance) of where the half-stride plan is after two hops; a stride whose
+               half is not among the level's strides (3 with strides 2 and 3) is compared with where the
+               level below gets to by planning to the shortest stride's first subgoal and on toward its
+               second; the shortest stride always qualifies;
        record  the shortest stride is executed and every stride's disagreement is logged (thresholds);
   3. the chosen plan's first landing point becomes the target of the level below, which must reach it
      in (stride x that level's step) level-1 steps.
@@ -199,11 +201,13 @@ def build_multi_stride_solver(cfg, model):
                              parallel=bool(st.get('parallel', True)), lazy=bool(st.get('lazy', True)))
 
 
-def choose(plans, hops, units, mode, fixed, thresholds):
+def choose(plans, hops, units, mode, fixed, thresholds, reference=None):
     """Stride per environment at one level, and each stride's disagreement with its half stride.
 
     plans[k]: [n, H_k + 1, D] predicted states of the stride-k plan (index 0 = current state).
     hops[k]:  [n] hops the stride-k plan uses per environment.  units: [n] steps (of the level below) to cover.
+    reference[k]: [n, D] where the level below gets to in k steps (MultiStrideSolver._below_reference), for a
+    stride compared with that instead of its half stride.
     A stride fits an environment if k <= units. The shortest stride is the fallback.
     """
     ks = sorted(plans); low = ks[0]; n = len(units)
@@ -211,7 +215,10 @@ def choose(plans, hops, units, mode, fixed, thresholds):
     dis = {}
     for k in ks:
         h = k // 2
-        if k > low and h in plans and plans[h].shape[1] > 2:
+        if reference and k in reference:
+            d = (plans[k][:, 1].float() - reference[k].float()).square().mean(-1)
+            dis[k] = torch.where(fits[k], d, torch.full_like(d, float('inf')))
+        elif k > low and k % 2 == 0 and h in plans and plans[h].shape[1] > 2:
             d = (plans[k][:, 1].float() - plans[h][:, 2].float()).square().mean(-1)
             dis[k] = torch.where(fits[k] & (hops[h] >= 2), d, torch.full_like(d, float('inf')))
     chosen = torch.full((n,), low, dtype=torch.long)
@@ -298,13 +305,49 @@ class MultiStrideSolver(HierarchicalSolver):
             plans = {k: plan(k) for k in strides}
         return plans, hops, units
 
+    def _solve_below(self, level, start, target, n_hops, info_dict, steps_taken, eval_budget):
+        """The level below `level`, at its shortest stride, planned n_hops of its steps from `start` toward
+        `target` (a state of `level`). Returns its predicted states [n, n_hops + 1, D], cpu."""
+        lower = level - 1
+        info = dict(info_dict)
+        info['embed_0'] = start
+        info['action_cost_weight'] = self._level_plan_config(lower).action_cost_weight
+        info['goal_embed_0'] = target
+        info['goal_embed_0_in_upper_space'] = True
+        info['goal_step'] = torch.full((len(target),), n_hops, dtype=torch.long, device=target.device)
+        solver = self.level_solvers[1 if lower == 1 else KEY * lower + min(self.level_strides[lower])]
+        with torch.enable_grad():
+            res = solver.solve(info_dict=info, planning_horizon=n_hops, steps_taken=steps_taken, eval_budget=eval_budget)
+        return res['predictions']['predicted_embed_0']
+
+    def _below_reference(self, level, plans, have, info_dict, obs, steps_taken, eval_budget):
+        """Where the level below gets to in k of its steps, for each planned stride k of `level` whose half is
+        not among the level's strides: it plans to the shortest stride's first subgoal, then on toward its
+        second, and the state k steps in is encoded by this level. {k: [n, D]}, cpu."""
+        low = min(self.level_strides[level]); lower = level - 1
+        todo = [k for k in plans if low < k <= 2 * low and k not in have and (k % 2 or k // 2 not in self.level_strides[level])]
+        if not todo or low not in plans or plans[low].shape[1] <= 2:
+            return {}
+        if lower > 1 and min(self.level_strides[lower]) != int(self.level_models[lower - 1].temporal_stride):
+            return {}
+        key = f'embed_{lower}'; here = obs[key]; device = here.device
+        sub = lambda j: plans[low][:, j:j + 1].clone().to(device)
+        first = self._solve_below(level, here, sub(1), low, info_dict, steps_taken, eval_budget)
+        onward = self._solve_below(level, first[:, low:low + 1].clone().to(here), sub(2), low, info_dict, steps_taken, eval_budget)
+        up = lambda x: self.level_models[level - 1].encode({key: x.to(here)[:, None]}, key=key, chunk_temporal_inputs=True,
+                                                           temporal_stride=1)['embed_0'][:, 0].float().cpu()
+        with torch.no_grad():
+            return {k: up(onward[:, k - low]) for k in todo}
+
     def _plan_agree(self, level, strides, low, *args):
         """Agree mode: plan the two longest strides, then a shorter one only while some environment's longer strides
         all disagree. A stride is chosen without the plans below its half stride, so the choice is the same."""
         order = sorted(strides, reverse=True)
         plans, hops, units = self._plan(level, order[:2], *args)
+        reference = {}
         for k in [*order[2:], None]:
-            chosen, dis = choose(plans, hops, units, 'agree', low, self.thresholds.get(level, {}))
+            reference.update(self._below_reference(level, plans, reference, *args[2:]))
+            chosen, dis = choose(plans, hops, units, 'agree', low, self.thresholds.get(level, {}), reference)
             if k is None or bool((chosen > min(plans)).all()):
                 break
             more, more_hops, _ = self._plan(level, [k], *args)
@@ -340,7 +383,8 @@ class MultiStrideSolver(HierarchicalSolver):
                 plans, hops, units, chosen, dis = self._plan_agree(level, strides, low, target, steps, info_dict, obs, steps_taken, eval_budget)
             else:
                 plans, hops, units = self._plan(level, strides, target, steps, info_dict, obs, steps_taken, eval_budget)
-                chosen, dis = choose(plans, hops, units, self.mode, self.fixed.get(level, low), self.thresholds.get(level, {}))
+                reference = self._below_reference(level, plans, {}, info_dict, obs, steps_taken, eval_budget) if self.mode == 'agree' else None
+                chosen, dis = choose(plans, hops, units, self.mode, self.fixed.get(level, low), self.thresholds.get(level, {}), reference)
             if self.mode == 'record':                                # disagreements along the longest-stride chain, where every stride fits
                 if cal_target is not target:
                     cal_max = int(torch.div(cal_steps, c, rounding_mode='floor').max())
@@ -348,9 +392,10 @@ class MultiStrideSolver(HierarchicalSolver):
                                                                 info_dict, obs, steps_taken, eval_budget)
                 else:
                     cal_plans, cal_hops, cal_units = plans, hops, units
-                _, dis = choose(cal_plans, cal_hops, cal_units, 'record', low, {})
+                _, dis = choose(cal_plans, cal_hops, cal_units, 'record', low, {},
+                                self._below_reference(level, cal_plans, {}, info_dict, obs, steps_taken, eval_budget))
                 kmax = max(cal_plans)
-                cal_target = cal_plans[kmax][:, 1].to(device)[:, None]; cal_steps = torch.full((n,), kmax * c, dtype=torch.long)
+                cal_target = cal_plans[kmax][:, 1].clone().to(device)[:, None]; cal_steps = torch.full((n,), kmax * c, dtype=torch.long)
             sub = torch.stack([plans[int(k)][i, 1] for i, k in enumerate(chosen.tolist())]).to(device)[:, None]   # [n, 1, D]
             if level == N:                                           # a one-hop top plan's only prediction should be the goal itself
                 last = torch.tensor([int(hops[int(k)][i]) == 1 for i, k in enumerate(chosen.tolist())], device=device)

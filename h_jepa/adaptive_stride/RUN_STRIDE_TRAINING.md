@@ -18,6 +18,76 @@ losses also reach the encoders, and ask two things:
 Nothing else in training is changed: the configs are the published `fourroom_hjepa_l2` / `_l3` plus the
 heads and the longer clip they need (4 and 7 changed settings respectively).
 
+## Update 2026-12-25: fixed 4 on the existing models, and strides 2 and 3
+
+Two sets of runs that do not depend on each other, so they can be queued together. Results as before:
+the result folders beside each checkpoint on the Hub. Background and the numbers behind this are in
+`EXPERIMENTS_STRIDE.md` (stage 1', "Probe", stage 1'').
+
+### A. Fixed 4 on the stop-gradient models (evaluation only)
+
+Fixed 8 helps on FourRoom at 2 levels and hurts on AntMaze. Fixed 4 shows whether a moderate stride
+helps where 8 hurts. Same settings as the `fixed8` runs, with `+stride.fixed=4` and `output.dir=fixed4`:
+
+| Model | Seeds |
+|---|---|
+| `ant_hjepa_l2_strides_sg_jz` | 42, 43, 44 |
+| `ant_hjepa_l3_strides_sg_jz` | 42, 43, 44 |
+| `fourroom_hjepa_l3_strides_sg_jz` | 43, 44 |
+
+### B. Strides 2 and 3 on every upper level (training, then evaluation)
+
+Every upper level offers its own stride 2 and a stride-3 head (in steps of the level below; a stride of
+4 belongs to the next level up). The stop-gradient stays on. Stride 3 has no half stride, so the
+agreement planner compares its subgoal with where the level below gets to in 3 steps: the level below
+plans to the stride-2 subgoal, then one step on toward the next one, and that state is encoded by the
+level above.
+
+Train (batch 128, as the `_sg_jz` runs; seed 42 first, seeds 43 and 44 after if there is capacity):
+
+```bash
+S2='level2.stride_heads.strides=[3]'; S3='level3.stride_heads.strides=[3]'
+python main_hjepa.py --config-name fourroom_hjepa_l2_strides seed=42 "$S2" output_model_name=fourroom_hjepa_l2_strides_s3_sg_jz
+python main_hjepa.py --config-name ant_hjepa_l2_strides seed=42 "$S2" output_model_name=ant_hjepa_l2_strides_s3_sg_jz
+python main_hjepa.py --config-name cube_hjepa_l2_strides seed=42 "$S2" output_model_name=cube_hjepa_l2_strides_s3_sg_jz
+python main_hjepa.py --config-name fourroom_hjepa_l3_strides seed=42 "$S2" "$S3" output_model_name=fourroom_hjepa_l3_strides_s3_sg_jz
+python main_hjepa.py --config-name ant_hjepa_l3_strides seed=42 "$S2" "$S3" output_model_name=ant_hjepa_l3_strides_s3_sg_jz
+python main_hjepa.py --config-name cube_hjepa_l3_strides seed=42 "$S2" "$S3" output_model_name=cube_hjepa_l3_strides_s3_sg_jz
+```
+
+The clip is shorter than with strides 4 and 8 (the configs compute it from the strides), so memory is
+not above the `_sg_jz` runs.
+
+Evaluate each model as soon as it is trained (50 tasks, planner seed = model seed), here for FourRoom at
+2 levels; at 3 levels add `+stride.heads.level3=model`, and use `cube_l2` / `ant_l2` / `..._l3` for the
+other environments:
+
+```bash
+RUN="$HJEPA_HOME/ckpts/fourroom/fourroom_hjepa_l2_strides_s3_sg_jz/seed42"
+P="--config-name fourroom_l2 seed=42 policy=$RUN/fourroom_hjepa_l2_strides_s3_sg_jz_object.ckpt"
+C="$P +stride.heads.level2=model +stride.strides=[2,3]"
+
+python eval.py $C output.dir=fixed3 eval.num_eval=2 +stride.mode=fixed +stride.fixed=3     # first: a 2-task check
+python eval.py $P output.dir=orig
+python eval.py $C output.dir=fixed3 +stride.mode=fixed +stride.fixed=3 +stride.log=$RUN/fixed3/stride_log
+python eval.py $C output.dir=rec eval.num_eval=10 +stride.mode=record +stride.log=$RUN/rec/stride_log
+python adaptive_stride/stride_thresholds.py $RUN/rec/stride_log $RUN/thresholds.json
+python eval.py $C output.dir=agree +stride.mode=agree +stride.thresholds=$RUN/thresholds.json +stride.log=$RUN/agree/stride_log
+```
+
+`+stride.strides=[2,3]` is needed: the planner's default list is 2, 4, 8. `run_stride_eval.sbatch` needs
+the two new modes (`fixed3`, and `fixed4` for part A) or these overrides passed through.
+
+To expect:
+
+- `record` and `agree` take longer than before. For each planning call the level below is planned two
+  more times for the comparison (at 2 levels that is level 1, the slowest planner): in a 2-task check the
+  number of solver calls was 32, against 23 for the 2/4/8 agreement planner and 14 for the original planner.
+- At 3 levels, level 2 can use stride 3 whatever level 3 chooses (its subgoal is 4 or 6 level-1 steps away).
+- Checked on our side: unit tests, 6 training steps on a CPU at 2 and 3 levels, and all four planners end
+  to end on 2 FourRoom tasks at 2 and 3 levels on a CPU with untrained models. Not run: any GPU, AntMaze,
+  Cube, a trained model.
+
 ## Update 2026-12-23: evaluate the stop-gradient models
 
 **Done (2026-12-24):** every row of the table below is evaluated; results are in `EXPERIMENTS_STRIDE.md`,

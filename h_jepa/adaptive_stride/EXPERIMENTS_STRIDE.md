@@ -189,6 +189,70 @@ they are uneven (level 2, stride 8: 0.01 to 0.44 across seeds).
 Agreement is separated from fixed 8 here for the first time. It is above the original planner only on
 FourRoom at 2 levels, where fixed 8 is higher still.
 
+### Probe: the level below as the reference for a long stride (2026-12-25, offline)
+
+Question from Qiuyi: check a long stride at the subgoal it produces, against the level below, instead of
+against a half stride that a stride like 3 does not have. Probed offline on the stage 1' models (2 levels,
+three seeds each), recorded actions, about 11,000 start times per model: FourRoom validation file, AntMaze
+public probing file (not the validation split of the training data). All numbers are mean squared
+distance in level 2's latent space, averaged over seeds. "Level below" = the level-1 predictor rolled k
+steps, then the level-2 encoder.
+
+| Error against the true state | FourRoom | AntMaze |
+|---|---|---|
+| Level below, 3 steps | 0.009 | 0.063 |
+| Level below, 4 steps | 0.012 | 0.097 |
+| Stride-4 head, 4 steps | 0.028 | 0.098 |
+| Two hops of stride 2, 4 steps | 0.026 | 0.115 |
+| Level below, 8 steps | 0.023 | 0.227 |
+| Stride-8 head, 8 steps | 0.066 | 0.184 |
+
+| Rank correlation of disagreement with the stride-4 head's error | FourRoom | AntMaze |
+|---|---|---|
+| Against the level below | 0.76 | 0.35 |
+| Against two hops of stride 2 | 0.59 | 0.26 |
+
+| Error at step 8 when the stride is chosen by | FourRoom | AntMaze |
+|---|---|---|
+| Fixed 2 / fixed 4 / fixed 8 | 0.045 / 0.045 / 0.066 | 0.229 / 0.169 / 0.148 |
+| Agreement, level below | 0.047 | 0.189 |
+| Agreement, half stride | 0.049 | 0.187 |
+| The same choices shuffled | 0.059 | 0.165 |
+| Oracle | 0.033 | 0.099 |
+
+- The level below is an accurate reference (at least as accurate as the half-stride chain everywhere, and
+  better than the long heads except at 8 steps on AntMaze), and disagreement with it predicts the head's
+  error a little better.
+- Agreement as a selector does not lower prediction error with either reference: on FourRoom it beats the
+  shuffle but not the best fixed stride; on AntMaze it is worse than the shuffle.
+- Offline the long heads are the most accurate on AntMaze, where fixed 8 is the worst planner: prediction
+  error under recorded actions does not explain planning success.
+- The planner's disagreements (thresholds 0.3 to 0.6 on FourRoom) are about 20 times these (0.015 to
+  0.05): there each stride optimises its own plan, so agreement mostly measures whether the plans differ.
+- Cube: the public pickup file has 50 clips of 4 level-1 states, all immediate picks. On the two batch-128
+  models the level-below error is 0.005 to 0.007 at 3 steps and does not rise at contact; the small-batch
+  model predicts no better than copying. Whether agreement breaks at a grasp is not answered.
+
+Scripts and per-model results: outside the repo (`H-JEPA-runs/probe_below/` on Qiuyi's machine).
+
+### Stage 1'': strides 2 and 3 on every upper level (planned)
+
+Ladder agreed 2026-12-25: every upper level offers its own stride 2 and a stride-3 head, in steps of the
+level below; 4 belongs to the next level up (level 2: 2 or 3 level-1 steps; level 3: 4 or 6; level 4: 8
+or 12). Stride 3 is trusted where its subgoal matches where the level below gets to in 3 steps along the
+stride-2 plan. Stop-gradient on. Commands: `RUN_STRIDE_TRAINING.md`, update of 2026-12-25.
+
+| # | Run | Output name | Status | Original planner | Fixed 3 | Agreement |
+|---|---|---|---|---|---|---|
+| 1''a | Fixed 4 on the stage 1' AntMaze models (2 and 3 levels) and FourRoom at 3 levels | existing `_sg_jz` | requested | | (fixed 4) | |
+| 1''b | FourRoom, 2 and 3 levels | `fourroom_hjepa_l{2,3}_strides_s3_sg_jz` | requested | | | |
+| 1''c | AntMaze, 2 and 3 levels | `ant_hjepa_l{2,3}_strides_s3_sg_jz` | requested | | | |
+| 1''d | Cube, 2 and 3 levels | `cube_hjepa_l{2,3}_strides_s3_sg_jz` | requested | | | |
+
+Reading: fixed 3 against the original planner says whether a slightly longer stride helps; agreement
+against fixed 3 says whether choosing helps. The comparison with the 2/4/8 ladder is across different
+models (stage 1'), so only a large gap is readable.
+
 ### Stage 2: FourRoom, 4 levels
 
 | # | Run | Config | Status | Original planner | Fixed 8 | Agreement | Notes |
@@ -284,6 +348,10 @@ are added:
 
 ## Log
 
+- 2026-12-25 (later): offline probe of the level below as agreement reference (stage 1', "Probe"). Stride
+  heads can now train at strides off the level's steps (3), and the agreement planner compares such a
+  stride with the level below; the stride configs round the clip length up. Next batch for Ricardo: fixed
+  4 on the stage 1' models and the 2-or-3 ladder (stage 1'').
 - 2026-12-25: Ricardo's planning evaluations of 16 stop-gradient models recorded (stage 1'). The original
   planner is back at the plain model's level on FourRoom at 2 levels and on AntMaze, not on FourRoom at 3
   levels or Cube. Fixed 8 helps on FourRoom at 2 levels and hurts on AntMaze; agreement is separated from

@@ -55,6 +55,100 @@ class Choice(unittest.TestCase):
         self.assertEqual(self.pick(plans(), mode="fixed", fixed=8, units=[24, 4, 2])[0].tolist(), [8, 4, 2])
 
 
+class BelowReference(unittest.TestCase):
+    """Stride 3 has no half stride: it is compared with where the level below gets to in 3 steps along the stride-2 plan."""
+    d = torch.tensor([1.0, -2.0, 0.5, 3.0])
+
+    def line(self, k, hops, n=2):
+        return torch.stack([self.d * (k * i) for i in range(hops + 1)])[None].repeat(n, 1, 1)
+
+    def test_choice_with_a_reference(self):
+        u = torch.tensor([24, 24, 2]); p = {2: self.line(2, 12, 3), 3: self.line(3, 8, 3)}
+        hops = {k: torch.div(u + k - 1, k, rounding_mode="floor") for k in p}
+        ref = {3: (3 * self.d)[None].repeat(3, 1)}; ref[3][1] += 1.0
+        chosen, dis = choose(p, hops, u, "agree", 2, {3: 1e-3}, ref)
+        self.assertEqual(chosen.tolist(), [3, 2, 2])                  # agrees; disagrees; does not fit
+        self.assertLess(float(dis[3][0]), 1e-8); self.assertEqual(float(dis[3][2]), float("inf"))
+        chosen, dis = choose(p, hops, u, "agree", 2, {3: 1e-3})
+        self.assertEqual(chosen.tolist(), [2, 2, 2]); self.assertNotIn(3, dis)   # never chosen unchecked
+        self.assertEqual(choose(p, hops, u, "fixed", 3, {})[0].tolist(), [3, 3, 2])
+
+    def solver(self, lower_key, strides, mode="agree", lazy=True, landing3=3.0):
+        """The level below moves on a straight line to its target; the level above sees its state doubled."""
+        import types
+
+        from adaptive_stride.stride_solver import KEY
+
+        test = self
+
+        class Below:                                     # start -> target / 2 in goal_step steps
+            calls = []
+            def solve(self, info_dict, planning_horizon, steps_taken, eval_budget):
+                assert torch.is_grad_enabled() and info_dict["goal_embed_0_in_upper_space"]
+                start, goal, g = info_dict["embed_0"][:, 0], info_dict["goal_embed_0"][:, 0] / 2, info_dict["goal_step"]
+                self.calls.append((planning_horizon, start.clone(), g.tolist()))
+                t = torch.arange(planning_horizon + 1, dtype=torch.float32)[None, :, None] / g[:, None, None]
+                return {"predictions": {"predicted_embed_0": start[:, None] + (goal - start)[:, None] * t}}
+
+        class Stride:
+            def __init__(self, k): self.k = k
+            def solve(self, info_dict, planning_horizon, steps_taken, eval_budget):
+                p = test.line(self.k, planning_horizon)
+                if self.k == 3: p = p * (landing3 / 3.0)
+                return {"predictions": {"predicted_embed_0": p}}
+
+        class Level:
+            temporal_stride = 2
+            def encode(self, info, key, chunk_temporal_inputs, temporal_stride):
+                assert key == f"embed_{level - 1}" and temporal_stride == 1
+                return {"embed_0": 2.0 * info[key]}
+
+        level = max(strides)
+        models = [types.SimpleNamespace(temporal_stride=1)] + [Level() for _ in range(level - 1)]
+        below = Below()
+        solvers = {KEY * level + k: Stride(k) for k in strides[level]}
+        solvers[lower_key] = below
+        s = MultiStrideSolver(solvers, models, level_strides=strides, mode=mode, fixed={level: 2}, thresholds={level: {3: 1e-3}}, lazy=lazy)
+        s._config = types.SimpleNamespace(**{f"level{n}": types.SimpleNamespace(action_cost_weight=0.0) for n in range(1, level + 1)})
+        obs = {f"embed_{n}": torch.zeros(2, 1, 4) for n in range(1, level + 1)}
+        args = (torch.zeros(2, 1, 4), torch.full((2,), 24 * s.cover[level]), {}, obs, 0, 210)
+        return s, below, level, args
+
+    def test_reference_is_the_stride_2_route_three_steps_in(self):
+        s, below, level, args = self.solver(1, {2: [2, 3]})
+        plans, hops, units = s._plan(level, [2, 3], *args)
+        ref = s._below_reference(level, plans, {}, *args[2:])
+        self.assertEqual(sorted(ref), [3]); self.assertTrue(torch.allclose(ref[3], (3 * self.d)[None].repeat(2, 1)))
+        (h1, start1, g1), (h2, start2, g2) = below.calls              # two hops to the first subgoal, then on toward the second
+        self.assertEqual((h1, g1, h2, g2), (2, [2, 2], 2, [2, 2]))
+        self.assertTrue(torch.equal(start1, torch.zeros(2, 4))); self.assertTrue(torch.allclose(start2, self.d[None].repeat(2, 1)))
+        self.assertEqual(s._below_reference(level, plans, ref, *args[2:]), {}); self.assertEqual(len(below.calls), 2)
+
+    def test_agree_uses_it(self):
+        for lazy in (True, False):
+            for landing3, want in ((3.0, [3, 3]), (4.0, [2, 2])):
+                s, below, level, args = self.solver(1, {2: [2, 3]}, lazy=lazy, landing3=landing3)
+                if lazy:
+                    chosen = s._plan_agree(level, [2, 3], 2, *args)[3]
+                else:
+                    plans, hops, units = s._plan(level, [2, 3], *args)
+                    chosen = choose(plans, hops, units, "agree", 2, s.thresholds[level], s._below_reference(level, plans, {}, *args[2:]))[0]
+                self.assertEqual(chosen.tolist(), want); self.assertEqual(len(below.calls), 2)
+
+    def test_level_3_uses_level_2_at_its_shortest_stride(self):
+        from adaptive_stride.stride_solver import KEY
+
+        s, below, level, args = self.solver(KEY * 2 + 2, {2: [2, 3], 3: [2, 3]})
+        plans, hops, units = s._plan(level, [2, 3], *args)
+        ref = s._below_reference(level, plans, {}, *args[2:])
+        self.assertTrue(torch.allclose(ref[3], (3 * self.d)[None].repeat(2, 1))); self.assertEqual(len(below.calls), 2)
+
+    def test_strides_with_a_half_need_no_reference(self):
+        s, below, level, args = self.solver(1, {2: [2, 4, 8]})
+        plans = {k: self.line(k, 24 // k) for k in (2, 4, 8)}
+        self.assertEqual(s._below_reference(level, plans, {}, *args[2:]), {}); self.assertEqual(below.calls, [])
+
+
 class LowerLevelCost(unittest.TestCase):
     def test_scores_the_goal_step_only(self):
         class L1(torch.nn.Module):
