@@ -128,30 +128,66 @@ learn from the head losses. This is the setting of D1 (heads on a frozen model),
 
 | # | Run | Config, output name | Status | Original planner | Fixed 8 | Agreement |
 |---|---|---|---|---|---|---|
-| 1'a | FourRoom, 2 levels, seeds 42-44, batch 128 | `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l2_strides_sg_jz` | trained; evaluation pending | | | |
-| 1'b | Cube, 2 levels, seeds 43 and 44 at batch 128, seed 42 at batch 16 with 8-step accumulation | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg_jz` and `cube_hjepa_l2_strides_sg` | trained; evaluation pending | | requested (lift-start task) | requested |
-| 1'c | FourRoom, 3 levels, seeds 43 and 44, batch 128 | `fourroom_hjepa_l3_strides`, `fourroom_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | | |
-| 1'd | Cube, 3 levels, seeds 42 and 43 at batch 128, seed 44 at batch 32 with 4-step accumulation | `cube_hjepa_l3_strides`, `cube_hjepa_l3_strides_sg_jz` and `cube_hjepa_l3_strides_sg` | trained; evaluation pending | | requested (lift-start task) | requested |
-| 1'e | AntMaze, 2 and 3 levels, seeds 42-44, batch 128 | `ant_hjepa_l2_strides` and `ant_hjepa_l3_strides`, `ant_hjepa_l2_strides_sg_jz` and `ant_hjepa_l3_strides_sg_jz` | trained; evaluation pending | | requested; planner not yet run there | requested; planner not yet run there |
+| 1'a | FourRoom, 2 levels, seeds 42-44, batch 128 | `fourroom_hjepa_l2_strides`, `fourroom_hjepa_l2_strides_sg_jz` | done | 129/150 (86.0%) | 148/150 (98.7%) | 140/150 (93.3%) |
+| 1'b | Cube, 2 levels, seeds 43 and 44, batch 128 | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg_jz` | done | 18/100 (18.0%) | 20/100 (20.0%) | 20/100 (20.0%) |
+| 1'b | Cube, 2 levels, seed 42, batch 16 with 8-step accumulation | `cube_hjepa_l2_strides`, `cube_hjepa_l2_strides_sg` | done | 17/50 (34.0%) | 12/50 (24.0%) | 11/50 (22.0%) |
+| 1'c | FourRoom, 3 levels, seeds 43 and 44, batch 128 | `fourroom_hjepa_l3_strides`, `fourroom_hjepa_l3_strides_sg_jz` | done | 78/100 (78.0%) | 73/100 (73.0%) | 85/100 (85.0%) |
+| 1'd | Cube, 3 levels, seeds 42 and 43, batch 128 | `cube_hjepa_l3_strides`, `cube_hjepa_l3_strides_sg_jz` | done | 19/100 (19.0%) | 15/100 (15.0%) | 19/100 (19.0%) |
+| 1'e | AntMaze, 2 levels, seeds 42-44, batch 128 | `ant_hjepa_l2_strides`, `ant_hjepa_l2_strides_sg_jz` | done | 63/150 (42.0%) | 47/150 (31.3%) | 58/150 (38.7%) |
+| 1'e | AntMaze, 3 levels, seeds 42-44, batch 128 | `ant_hjepa_l3_strides`, `ant_hjepa_l3_strides_sg_jz` | done | 99/150 (66.0%) | 70/150 (46.7%) | 89/150 (59.3%) |
 
 Trained by Ricardo (2026-12-21 to 12-23; the batch-128 models on single H100 cards on Jean Zay), at commit
-`1660c27`. Cube is evaluated on the lift-start task of stage 4, where long strides fit. What to evaluate, in order
-(with `run_stride_eval.sbatch`): `RUN_STRIDE_TRAINING.md`, update of 2026-12-23.
+`1660c27`, and evaluated by him on 2026-12-24 with `run_stride_eval.sbatch` (50 tasks per seed, planner
+seed = model seed; result folders `orig`, `fixed8`, `rec`, `agree` beside each checkpoint on the Hub).
+Cube is on the lift-start task of stage 4.
 
-**Gate:** the original planner is back within noise of plain H-JEPA (FourRoom 2 levels: 89.3% same
-machine, 81.3 +/- 6.7 published; 3 levels: 96.0; Cube: 47.3 +/- 2.7), and agreement is not below it. If the
-original planner is still low at the same batch settings, the batch is the cause and the next run is at
-128 clips per step (run sheet, "Batch size and memory", option 1).
+Successes out of 50, per seed (original planner / fixed 8 / agreement):
 
-**Stage 3 gate result, 2026-12-18: all three Cube weight arms are far below the lowest control, so AntMaze stays blocked.**
-At seed 42 the original planner scores **2.0 %** (w100), **2.0 %** (w025) and **12.0 %** (w010) on the same 50 tasks
-where the no-heads control scores **64.0 %** (other controls 34.0 / 40.0 at seeds 43 / 44; paper 47.3 +/- 2.7).
-Even w010 is 22 points below the lowest control (34.0) and 52 points below its own seed-42 control, while lowering the
-weight from 1.0 to 0.25 changed nothing. The gate rule is therefore unambiguous: do **not** start AntMaze on this
-result (keep Ant's published 5-epoch recipe if it is ever started). The two remaining routes are (i) the detached /
-frozen-encoder head option (`level<L>.stride_heads.detach: true`, wrapper `DETACH=1`), which keeps head
-losses out of the backbone, and (ii) Stage 4's longer Cube pick-and-place task, without which Cube stride 4/8 planning
-cannot be judged at all. Joint heads through the encoder are dropped as a default (kept only as an ablation).
+| Model | Seed 42 | Seed 43 | Seed 44 |
+|---|---|---|---|
+| FourRoom, 2 levels | 41 / 49 / 46 | 45 / 50 / 46 | 43 / 49 / 48 |
+| FourRoom, 3 levels | | 36 / 30 / 38 | 42 / 43 / 47 |
+| AntMaze, 2 levels | 19 / 22 / 24 | 25 / 11 / 19 | 19 / 14 / 15 |
+| AntMaze, 3 levels | 34 / 23 / 31 | 35 / 25 / 26 | 30 / 22 / 32 |
+| Cube, 2 levels | 17 / 12 / 11 (small batch) | 12 / 16 / 14 | 6 / 4 / 6 |
+| Cube, 3 levels | 9 / 7 / 8 | 10 / 8 / 11 | |
+
+Tasks won and lost on the same tasks, pooled over seeds (two-sided sign test):
+
+| Model | Fixed 8 vs original | Agreement vs fixed 8 | Agreement vs original |
+|---|---|---|---|
+| FourRoom, 2 levels | 21-2 (p < 0.001) | 2-10 (p = 0.04) | 14-3 (p = 0.01) |
+| FourRoom, 3 levels | 12-17 | 18-6 (p = 0.02) | 16-9 |
+| AntMaze, 2 levels | 19-35 (p = 0.04) | 29-18 | 23-28 |
+| AntMaze, 3 levels | 21-50 (p < 0.001) | 38-19 (p = 0.02) | 23-33 |
+| Cube, 2 levels, batch 128 | 15-13 | 6-6 | 14-12 |
+| Cube, 2 levels, small batch | 5-10 | 5-6 | 4-10 |
+| Cube, 3 levels | 12-16 | 5-1 | 16-16 |
+
+Agreement thresholds (0.7 quantile of a 10-task record run) are 0.17 to 0.96 on FourRoom and AntMaze, about the
+range seen with heads on a frozen model (D1), not the ten times smaller values of joint training. On Cube
+they are uneven (level 2, stride 8: 0.01 to 0.44 across seeds).
+
+**Gate (2026-12-25): passed on FourRoom at 2 levels and on AntMaze, not on FourRoom at 3 levels or Cube.**
+
+- FourRoom, 2 levels: the original planner is at 86.0%, against 44% with joint training, 89.3% for plain
+  H-JEPA on our evaluation and 81.3 +/- 6.7 published.
+- AntMaze: 42.0% at 2 levels (39.3 published) and 66.0% at 3 levels (73.3 published).
+- FourRoom, 3 levels: 78.0%, above the 69% of joint training but below 96.0 +/- 1.1 published.
+- Cube: 18.0% (batch 128) and 34.0% (small batch) at 2 levels, against 46.0% for the published l2 model,
+  seed 42, on the same task; 19.0% at 3 levels, with no control on that task yet. Seeds differ widely
+  (6 to 17 of 50), so the head gradient is not the only cause.
+
+**Long strides:**
+
+- FourRoom, 2 levels: fixed 8 is clearly above the original planner, and agreement is below fixed 8.
+- FourRoom, 3 levels: agreement is above fixed 8; its lead over the original planner is within noise.
+- AntMaze: fixed 8 is clearly below the original planner at both depths. Agreement recovers most of the
+  loss and is above fixed 8 at 3 levels, but is not above the original planner.
+- Cube: the three planners are within noise of each other.
+
+Agreement is separated from fixed 8 here for the first time. It is above the original planner only on
+FourRoom at 2 levels, where fixed 8 is higher still.
 
 ### Stage 2: FourRoom, 4 levels
 
@@ -248,6 +284,10 @@ are added:
 
 ## Log
 
+- 2026-12-25: Ricardo's planning evaluations of 16 stop-gradient models recorded (stage 1'). The original
+  planner is back at the plain model's level on FourRoom at 2 levels and on AntMaze, not on FourRoom at 3
+  levels or Cube. Fixed 8 helps on FourRoom at 2 levels and hurts on AntMaze; agreement is separated from
+  fixed 8 for the first time.
 - 2026-12-23 (later): fixed 8 and agreement on AntMaze added to the evaluation list, without a smoke on
   our side; the planner has not run there before.
 - 2026-12-23: 17 stop-gradient models on the Hub (FourRoom, Cube, AntMaze; 2 and 3 levels), none evaluated

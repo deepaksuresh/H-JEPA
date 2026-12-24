@@ -20,7 +20,10 @@ heads and the longer clip they need (4 and 7 changed settings respectively).
 
 ## Update 2026-12-23: evaluate the stop-gradient models
 
-The stop-gradient models on the Hub (`*_strides_sg_jz`, `*_strides_sg`) have no planning evaluation yet.
+**Done (2026-12-24):** every row of the table below is evaluated; results are in `EXPERIMENTS_STRIDE.md`,
+stage 1'.
+
+The stop-gradient models on the Hub (`*_strides_sg_jz`, `*_strides_sg`) had no planning evaluation.
 They are evaluated with `run_stride_eval.sbatch` (section 6), one job per model and seed, with `MODES`
 naming the planners: `orig` (the original planner), `fixed8`, `rec agree` (record on 10 tasks, set the
 thresholds, then agreement):
