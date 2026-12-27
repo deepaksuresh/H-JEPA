@@ -345,6 +345,13 @@ are added:
 - **Relative disagreement** (divide by how far the plan moves from the current state, for a unitless
   threshold) is an option if the raw scale does not transfer. It cannot be scored from the current logs,
   which do not record plan movement.
+- **Stabilized 2026-12-27:** `stride_solver.py` now logs `relative_disagreement` alongside raw
+  disagreement and supports `+stride.metric=relative` (raw remains the default for explicit thresholds);
+  `stride_thresholds.py` defaults to the median of per-shard q0.7 quantiles, writes bootstrap/metadata
+  (`thresholds.meta.json`), and selects relative automatically for new logs while remaining compatible
+  with legacy raw logs; `run_stride_eval*.sbatch` defaults `rec` to 25 tasks, validates non-degenerate
+  thresholds/acceptance and flags low `rec` success (`REC_MIN_SUCCESS=10`). Existing raw logs reproduce
+  the robust raw thresholds offline; new `rec` runs are needed to get relative thresholds.
 
 ## Log
 

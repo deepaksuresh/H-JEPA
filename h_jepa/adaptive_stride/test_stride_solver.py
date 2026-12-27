@@ -54,6 +54,16 @@ class Choice(unittest.TestCase):
         self.assertEqual(chosen.tolist(), [8, 4, 2])
         self.assertEqual(self.pick(plans(), mode="fixed", fixed=8, units=[24, 4, 2])[0].tolist(), [8, 4, 2])
 
+    def test_relative_metric_is_dimensionless(self):
+        p = plans(offset8=0.1); n = len(p[8])
+        u = torch.full((n,), 24); hops = {k: torch.div(u + k - 1, k, rounding_mode="floor") for k in p}
+        raw_chosen, raw_dis, rel = choose(p, hops, u, "agree", 2, self.thr, metric="raw", return_relative=True)
+        rel_chosen, _, _ = choose(p, hops, u, "agree", 2, {4: 1e-3, 8: 0.01}, metric="relative", return_relative=True)
+        self.assertEqual(raw_chosen.tolist(), [4, 4, 4])         # raw threshold 1e-3 rejects stride 8
+        self.assertEqual(rel_chosen.tolist(), [8, 8, 8])          # relative threshold 0.01 accepts it
+        self.assertEqual(set(rel), {4, 8})
+        self.assertTrue(torch.allclose(rel[8], raw_dis[8] / (p[8][:, 1] - p[8][:, 0]).square().mean(-1)))
+
 
 class BelowReference(unittest.TestCase):
     """Stride 3 has no half stride: it is compared with where the level below gets to in 3 steps along the stride-2 plan."""
@@ -245,7 +255,7 @@ class LazyPlanning(unittest.TestCase):
         s._config = types.SimpleNamespace(level2=types.SimpleNamespace(action_cost_weight=0.0))
         args = (torch.zeros(n, 1, 4), torch.full((n,), 24), {}, {"embed_2": torch.zeros(n, 1, 4)}, 0, 210)
         if lazy:
-            plans, hops, units, chosen, dis = s._plan_agree(2, [2, 4, 8], 2, *args)
+            plans, hops, units, chosen, dis, rel = s._plan_agree(2, [2, 4, 8], 2, *args)
         else:
             plans, hops, units = s._plan(2, [2, 4, 8], *args)
             chosen, dis = choose(plans, hops, units, "agree", 2, thresholds[2])

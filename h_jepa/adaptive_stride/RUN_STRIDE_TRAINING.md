@@ -70,10 +70,15 @@ C="$P +stride.heads.level2=model +stride.strides=[2,3]"
 python eval.py $C output.dir=fixed3 eval.num_eval=2 +stride.mode=fixed +stride.fixed=3     # first: a 2-task check
 python eval.py $P output.dir=orig
 python eval.py $C output.dir=fixed3 +stride.mode=fixed +stride.fixed=3 +stride.log=$RUN/fixed3/stride_log
-python eval.py $C output.dir=rec eval.num_eval=10 +stride.mode=record +stride.log=$RUN/rec/stride_log
-python adaptive_stride/stride_thresholds.py $RUN/rec/stride_log $RUN/thresholds.json
-python eval.py $C output.dir=agree +stride.mode=agree +stride.thresholds=$RUN/thresholds.json +stride.log=$RUN/agree/stride_log
+python eval.py $C output.dir=rec eval.num_eval=25 +stride.mode=record +stride.metric=relative +stride.log=$RUN/rec/stride_log
+python adaptive_stride/stride_thresholds.py $RUN/rec/stride_log $RUN/thresholds.json --metric auto --method robust --meta $RUN/thresholds.meta.json
+python eval.py $C output.dir=agree +stride.mode=agree +stride.metric=relative +stride.thresholds=$RUN/thresholds.json +stride.log=$RUN/agree/stride_log
 ```
+
+Threshold calibration was stabilized on 2026-12-27: `run_stride_eval*.sbatch` now defaults `rec` to
+`REC_TASKS=25`, calibrates relative disagreement by default when the new logs are present (legacy logs
+stay raw), uses the robust median of per-shard 0.7 quantiles with `thresholds.meta.json` provenance, and
+guards degenerate/low-success calibrations before running `agree` (see `README_STRIDE_PLANNER.md`).
 
 `+stride.strides=[2,3]` is needed: the planner's default list is 2, 4, 8. `run_stride_eval.sbatch` needs
 the two new modes (`fixed3`, and `fixed4` for part A) or these overrides passed through.

@@ -196,20 +196,28 @@ def build_multi_stride_solver(cfg, model):
         thresholds = {as_level(lv): {int(k): float(v) for k, v in dict(d).items()} for lv, d in raw.items()}
     fixed = st.get('fixed', 2)
     fixed = {as_level(k): int(v) for k, v in fixed.items()} if isinstance(fixed, (dict, DictConfig)) else {level: int(fixed) for level in level_strides}
-    print(f'[stride] mode {mode}; strides per level {level_strides}; fixed {fixed if mode == "fixed" else "-"}; thresholds {thresholds or "-"}', flush=True)
+    metric = str(st.get('metric', 'raw'))
+    if metric not in ('raw', 'relative'):
+        raise ValueError(f"stride.metric must be 'raw' or 'relative'; got {metric!r}")
+    print(f'[stride] mode {mode}; strides per level {level_strides}; fixed {fixed if mode == "fixed" else "-"}; '
+          f'metric {metric}; thresholds {thresholds or "-"}', flush=True)
     return MultiStrideSolver(solvers, level_models, level_strides=level_strides, mode=mode, fixed=fixed, thresholds=thresholds, log_dir=st.get('log'),
-                             parallel=bool(st.get('parallel', True)), lazy=bool(st.get('lazy', True)))
+                             parallel=bool(st.get('parallel', True)), lazy=bool(st.get('lazy', True)), metric=metric)
 
 
-def choose(plans, hops, units, mode, fixed, thresholds, reference=None):
+def choose(plans, hops, units, mode, fixed, thresholds, reference=None, metric='raw', return_relative=False):
     """Stride per environment at one level, and each stride's disagreement with its half stride.
 
     plans[k]: [n, H_k + 1, D] predicted states of the stride-k plan (index 0 = current state).
     hops[k]:  [n] hops the stride-k plan uses per environment.  units: [n] steps (of the level below) to cover.
     reference[k]: [n, D] where the level below gets to in k steps (MultiStrideSolver._below_reference), for a
     stride compared with that instead of its half stride.
+    metric: 'raw' compares the mean squared latent disagreement; 'relative' divides it by the squared
+    distance the stride-k plan itself moves from the current state (dimensionless threshold).
     A stride fits an environment if k <= units. The shortest stride is the fallback.
     """
+    if metric not in ('raw', 'relative'):
+        raise ValueError(f"metric must be 'raw' or 'relative'; got {metric!r}")
     ks = sorted(plans); low = ks[0]; n = len(units)
     fits = {k: (units >= k) | (k == low) for k in ks}
     dis = {}
@@ -221,23 +229,30 @@ def choose(plans, hops, units, mode, fixed, thresholds, reference=None):
         elif k > low and k % 2 == 0 and h in plans and plans[h].shape[1] > 2:
             d = (plans[k][:, 1].float() - plans[h][:, 2].float()).square().mean(-1)
             dis[k] = torch.where(fits[k] & (hops[h] >= 2), d, torch.full_like(d, float('inf')))
+    rel = {}
+    for k, d in dis.items():
+        move = (plans[k][:, 1].float() - plans[k][:, 0].float()).square().mean(-1).clamp(min=1e-8)
+        rel[k] = d / move
+    active = rel if metric == 'relative' else dis
     chosen = torch.full((n,), low, dtype=torch.long)
     if mode == 'fixed':
         for k in ks:                                                 # ascending: the largest fitting stride <= fixed wins
             if k <= fixed:
                 chosen = torch.where(fits[k], torch.full_like(chosen, k), chosen)
     elif mode == 'agree':
-        for k in sorted(dis):                                        # ascending: the longest agreeing stride wins
-            chosen = torch.where(dis[k] <= thresholds.get(k, float('-inf')), torch.full_like(chosen, k), chosen)
-    return chosen, dis
+        for k in sorted(active):                                     # ascending: the longest agreeing stride wins
+            chosen = torch.where(active[k] <= thresholds.get(k, float('-inf')), torch.full_like(chosen, k), chosen)
+    return (chosen, dis, rel) if return_relative else (chosen, dis)
 
 
 class MultiStrideSolver(HierarchicalSolver):
-    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None, parallel=True, lazy=True):
+    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None, parallel=True, lazy=True, metric='raw'):
         super().__init__(level_solvers=level_solvers, level_models=level_models)
         assert mode in ('fixed', 'agree', 'record')
+        assert metric in ('raw', 'relative')
         self.parallel = bool(parallel)                               # plan a level's strides concurrently
         self.lazy = bool(lazy)                                       # agree mode: plan a shorter stride only when needed
+        self.metric = metric
         self.level_strides, self.mode, self.fixed, self.thresholds = dict(level_strides), mode, dict(fixed), dict(thresholds)
         self.n_levels = len(level_models)
         self.cover = {2: 1}                                          # level-1 steps per step of the level below `level`
@@ -347,12 +362,13 @@ class MultiStrideSolver(HierarchicalSolver):
         reference = {}
         for k in [*order[2:], None]:
             reference.update(self._below_reference(level, plans, reference, *args[2:]))
-            chosen, dis = choose(plans, hops, units, 'agree', low, self.thresholds.get(level, {}), reference)
+            chosen, dis, rel = choose(plans, hops, units, 'agree', low, self.thresholds.get(level, {}), reference,
+                                      metric=self.metric, return_relative=True)
             if k is None or bool((chosen > min(plans)).all()):
                 break
             more, more_hops, _ = self._plan(level, [k], *args)
             plans.update(more); hops.update(more_hops)
-        return plans, hops, units, chosen, dis
+        return plans, hops, units, chosen, dis, rel
 
     def solve(self, info_dict, steps_taken, eval_budget):
         N = self.n_levels
@@ -380,11 +396,12 @@ class MultiStrideSolver(HierarchicalSolver):
             if self.mode == 'fixed':
                 strides = sorted({max([k for k in strides if k <= self.fixed.get(level, low)] or [low])} | ({low} if n > 1 else set()))
             if self.mode == 'agree' and self.lazy:
-                plans, hops, units, chosen, dis = self._plan_agree(level, strides, low, target, steps, info_dict, obs, steps_taken, eval_budget)
+                plans, hops, units, chosen, dis, rel = self._plan_agree(level, strides, low, target, steps, info_dict, obs, steps_taken, eval_budget)
             else:
                 plans, hops, units = self._plan(level, strides, target, steps, info_dict, obs, steps_taken, eval_budget)
                 reference = self._below_reference(level, plans, {}, info_dict, obs, steps_taken, eval_budget) if self.mode == 'agree' else None
-                chosen, dis = choose(plans, hops, units, self.mode, self.fixed.get(level, low), self.thresholds.get(level, {}), reference)
+                chosen, dis, rel = choose(plans, hops, units, self.mode, self.fixed.get(level, low), self.thresholds.get(level, {}), reference,
+                                          metric=self.metric, return_relative=True)
             if self.mode == 'record':                                # disagreements along the longest-stride chain, where every stride fits
                 if cal_target is not target:
                     cal_max = int(torch.div(cal_steps, c, rounding_mode='floor').max())
@@ -392,8 +409,9 @@ class MultiStrideSolver(HierarchicalSolver):
                                                                 info_dict, obs, steps_taken, eval_budget)
                 else:
                     cal_plans, cal_hops, cal_units = plans, hops, units
-                _, dis = choose(cal_plans, cal_hops, cal_units, 'record', low, {},
-                                self._below_reference(level, cal_plans, {}, info_dict, obs, steps_taken, eval_budget))
+                _, dis, rel = choose(cal_plans, cal_hops, cal_units, 'record', low, {},
+                                     self._below_reference(level, cal_plans, {}, info_dict, obs, steps_taken, eval_budget),
+                                     metric=self.metric, return_relative=True)
                 kmax = max(cal_plans)
                 cal_target = cal_plans[kmax][:, 1].clone().to(device)[:, None]; cal_steps = torch.full((n,), kmax * c, dtype=torch.long)
             sub = torch.stack([plans[int(k)][i, 1] for i, k in enumerate(chosen.tolist())]).to(device)[:, None]   # [n, 1, D]
@@ -402,7 +420,8 @@ class MultiStrideSolver(HierarchicalSolver):
                 if last.any():
                     sub[last] = goal[f'embed_{N}'][last].to(sub.dtype)
             row['levels'][str(level)] = dict(chosen=chosen.tolist(), units=units.tolist(),
-                                             disagreement={str(k): [x if np.isfinite(x) else None for x in v.tolist()] for k, v in dis.items()})
+                                             disagreement={str(k): [x if np.isfinite(x) else None for x in v.tolist()] for k, v in dis.items()},
+                                             relative_disagreement={str(k): [x if np.isfinite(x) else None for x in v.tolist()] for k, v in rel.items()})
             target, steps = sub, chosen * c
         self._log(**row)
 

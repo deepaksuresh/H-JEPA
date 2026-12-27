@@ -16,10 +16,14 @@ from the top level down:
    where this level's final predicted state is scored after encoding it one level up;
 2. a stride is chosen (`stride.mode`):
    - `fixed`: the largest stride no greater than `stride.fixed` that fits;
-   - `agree`: the longest stride whose first landing point is within `stride.thresholds[level][k]` (mean
-     squared latent distance) of where the half-stride plan is after two hops; the shortest stride
-     always qualifies;
-   - `record`: execute the shortest stride and log every stride's disagreement (for the thresholds);
+   - `agree`: the longest stride whose first landing point is within `stride.thresholds[level][k]` of
+     where the half-stride plan is after two hops; the shortest stride always qualifies. The distance is
+     mean squared latent disagreement by default (`stride.metric=raw`); `stride.metric=relative` divides
+     it by the squared distance the stride-k plan moves from the current state, giving a dimensionless
+     threshold that transfers better across models and levels. Explicit thresholds are interpreted in
+     the selected metric;
+   - `record`: execute the shortest stride and log every stride's raw and relative disagreement (for the
+     thresholds);
 3. the chosen plan's first landing point is the target of the level below, which must reach it in that
    many of its own steps. Level 1 plans that many steps and is scored on that predicted state, encoded
    up to level 2.
@@ -43,13 +47,22 @@ that run's `checkpoints/` directory. Results go to `<checkpoint dir>/<output.dir
 
 ```bash
 C="--config-name fourroom_l2 seed=42 policy=$CKPT +stride.heads.level2=$HEADS"
-# 1) thresholds: record on some tasks, then take a quantile (0.7 by default)
-python eval.py $C output.dir=rec eval.num_eval=10 +stride.mode=record +stride.log=$RUN/rec/stride_log
-python adaptive_stride/stride_thresholds.py $RUN/rec/stride_log $RUN/thresholds.json
-# 2) the agreement planner, or a fixed stride
-python eval.py $C output.dir=agree +stride.mode=agree +stride.thresholds=$RUN/thresholds.json +stride.log=$RUN/agree/stride_log
+# 1) thresholds: record on some tasks (25 by default in the sbatch wrapper), then take a robust
+#    quantile (median of per-shard 0.7 quantiles) plus metadata with per-shard spread and bootstrap CI
+python eval.py $C output.dir=rec eval.num_eval=25 +stride.mode=record +stride.metric=relative +stride.log=$RUN/rec/stride_log
+python adaptive_stride/stride_thresholds.py $RUN/rec/stride_log $RUN/thresholds.json --metric auto --method robust
+# 2) the agreement planner (metric must match the calibrated one), or a fixed stride
+python eval.py $C output.dir=agree +stride.mode=agree +stride.metric=relative +stride.thresholds=$RUN/thresholds.json +stride.log=$RUN/agree/stride_log
 python eval.py $C output.dir=fixed8 +stride.mode=fixed +stride.fixed=8
 ```
+
+`stride_thresholds.py` defaults to `--metric auto`: relative when all recording logs carry
+`relative_disagreement`, raw for legacy logs (and explicit `--metric raw` reproduces the old thresholds);
+`--method pooled` reproduces the old pooled estimator. It writes `thresholds.meta.json` (or `--meta`) with
+sample counts, per-shard quantiles, bootstrap 95% CI, acceptance fraction and warnings. The
+`run_stride_eval*.sbatch` wrappers reject unusable/degenerate thresholds before `agree`, flag `rec`
+success rates below `REC_MIN_SUCCESS` (10%) as low-confidence, and can re-derive thresholds for resumed
+runs (agree follows the metric in `thresholds.meta.json`, defaulting to raw for legacy thresholds).
 
 More levels: add `+stride.heads.level3=DIR` (and so on) with the matching eval config (`fourroom_l3`).
 For a model trained with stride heads (`README_STRIDE_TRAINING.md`), `+stride.heads.level2=model` takes
