@@ -363,6 +363,14 @@ are added:
   planning success. Remaining confounds: single-seed s3, ~13-point single-run noise, and cross-model
   comparison with the 2/4/8 ladder. Next decisive runs: s3 seeds 43-44 and larger `rec` samples,
   especially Cube.
+- **Rec50 check (2026-12-27, late):** doubling `rec` to 50 tasks on the six s3 seed42 models tightened
+  per-shard threshold spread everywhere (max <= 2.81x; cube l3 L2/L3 2.90/2.43 -> 1.97/1.58) and cleared
+  cube l3's low-confidence flag (rec 10%), with only modest threshold shifts (largest ant l2 1.206 ->
+  1.444). `agree50` success: fourroom l2 82, l3 96, cube l2 22, l3 8, ant l2 44, l3 80 (rec25 agree was
+  78/90/12/10/54/64). Versus fixed3 (92/90/24/4/46/80) agree50 wins only fourroom l3 (+6) and cube l3
+  (+4), ties ant l3, and trails fourroom l2 (-10), cube l2 (-2), ant l2 (-2) — all moves within the
+  ~13-point single-run noise. Larger calibration samples stabilize thresholds, not Cube planning
+  success (rec50 rec 28%/10%); the earlier ant l2 agree lead over fixed3 (54 vs 46) did not survive.
 
 ## Log
 
@@ -373,6 +381,14 @@ are added:
   (100 / 94), cube l2 36 / 12 (40 / 20), cube l3 4 / 10 (0 / 4, flagged low-confidence rec=4%),
   ant l2 36 / 54 (30 / 42), ant l3 68 / 64 (70 / 62). All `thresholds.meta.json` valid, metric relative,
   no spread warnings (ant l3 L3 spread improved to 2.86x from 5.46x raw); only cube l3 flagged low-confidence.
+- 2026-12-27 (evening): launched larger `rec` (50 tasks) on the six s3 seed42 models in isolated
+  `seed42_stab_rec50` dirs (LIS jobs 62616-62621, `rec agree`, `REC_TASKS=50`, 6 shards, relative
+  metric) and JZ training for s3 seeds 43/44 (12 jobs 499402-499413, `S3=1`, 20h `qos_gpu_h100-t3`,
+  same recipes as seed 42; registries updated, watcher/continuation automations active). Result: all
+  rec50 jobs COMPLETED 0:0, metas valid, no low-confidence flags; rec50 agree success fourroom l2 82,
+  l3 96, cube l2 22, l3 8, ant l2 44, l3 80; thresholds shifted modestly; shard spread tightened to
+  <= 2.81x. Agree50 still does not consistently beat fixed3 (wins fourroom l3/cube l3, trails fourroom
+  l2/cube l2/ant l2, ties ant l3).
   Agree improved on ant l2 (+12), ant l3 (+2), cube l3 (+6) and was slightly lower on fourroom l2 (-4),
   fourroom l3 (-4), cube l2 (-8). See `experiments/stride_training/NOTES.md` for thresholds and per-shard
   summaries. New results were kept `HUB=off` (not pushed).
