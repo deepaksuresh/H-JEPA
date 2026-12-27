@@ -355,6 +355,16 @@ are added:
 
 ## Log
 
+- 2026-12-27: stabilized agreement calibration evaluated on all six s3 seed42 models (`rec` 25 tasks,
+  `agree` 50 tasks, 6 shards, relative metric, robust per-shard median thresholds, isolated `seed42_stab`
+  run dirs; jobs 62428, 62434-62438 all COMPLETED exit 0:0; smoke 62423 COMPLETED). Results (rec / agree,
+  previous raw-threshold rec / agree in parentheses): fourroom l2 76 / 78 (80 / 82), fourroom l3 92 / 90
+  (100 / 94), cube l2 36 / 12 (40 / 20), cube l3 4 / 10 (0 / 4, flagged low-confidence rec=4%),
+  ant l2 36 / 54 (30 / 42), ant l3 68 / 64 (70 / 62). All `thresholds.meta.json` valid, metric relative,
+  no spread warnings (ant l3 L3 spread improved to 2.86x from 5.46x raw); only cube l3 flagged low-confidence.
+  Agree improved on ant l2 (+12), ant l3 (+2), cube l3 (+6) and was slightly lower on fourroom l2 (-4),
+  fourroom l3 (-4), cube l2 (-8). See `experiments/stride_training/NOTES.md` for thresholds and per-shard
+  summaries. New results were kept `HUB=off` (not pushed).
 - 2026-12-25 (later): offline probe of the level below as agreement reference (stage 1', "Probe"). Stride
   heads can now train at strides off the level's steps (3), and the agreement planner compares such a
   stride with the level below; the stride configs round the clip length up. Next batch for Ricardo: fixed
