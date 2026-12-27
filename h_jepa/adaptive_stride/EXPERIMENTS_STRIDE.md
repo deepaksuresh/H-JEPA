@@ -352,6 +352,17 @@ are added:
   with legacy raw logs; `run_stride_eval*.sbatch` defaults `rec` to 25 tasks, validates non-degenerate
   thresholds/acceptance and flags low `rec` success (`REC_MIN_SUCCESS=10`). Existing raw logs reproduce
   the robust raw thresholds offline; new `rec` runs are needed to get relative thresholds.
+- **Interim reading (2026-12-27) after the stabilized rerun:** relative thresholds are stable on all
+  six s3 seed42 models (meta valid, spread <= 2.9x, only cube l3 low-confidence at rec 4%), but
+  agreement still does not beat the best fixed stride: fixed3 beats agree on fourroom l2 (92 vs 78),
+  cube l2 (24 vs 12), ant l3 (80 vs 64); agree leads on ant l2 (54 vs 46, matching the no-heads seed42
+  control 54) and slightly on fourroom l3 / cube l3. Combined with stage 1', agreement behaves as a
+  recovery mechanism where a fixed long stride hurts (fourroom l3, ant l3), not a general win over the
+  original planner. Offline, the level below is a better reference than half-stride chains, but
+  agreement selection still does not reduce prediction error and prediction error does not explain
+  planning success. Remaining confounds: single-seed s3, ~13-point single-run noise, and cross-model
+  comparison with the 2/4/8 ladder. Next decisive runs: s3 seeds 43-44 and larger `rec` samples,
+  especially Cube.
 
 ## Log
 
