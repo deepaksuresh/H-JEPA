@@ -389,6 +389,13 @@ are added:
   l3 96, cube l2 22, l3 8, ant l2 44, l3 80; thresholds shifted modestly; shard spread tightened to
   <= 2.81x. Agree50 still does not consistently beat fixed3 (wins fourroom l3/cube l3, trails fourroom
   l2/cube l2/ant l2, ties ant l3).
+- 2026-12-28: JZ s3 seeds 43/44 posthoc evals (part 1). 10 of 12 training runs completed (ant l3
+  s43/s44 still running at 20h); 8 evals completed, ant l2 s44 eval running, ant l2 s43 transfer
+  pending; all metas valid. Three-seed (s42-44) means: fourroom l2 orig 76.7 / fixed3 90.0 / rec
+  78.7 / agree 84.0; fourroom l3 94.7 / 88.0 / 92.7 / 90.0; cube l2 29.3 / 20.7 / 28.0 / 14.7; cube l3
+  16.7 / 7.3 / 16.0 / 10.7. Three seeds confirm fixed3 > agree on FourRoom l2 and Cube, agree only
+  marginally ahead on FourRoom l3; on Cube both fixed3 and agree trail orig/rec, and Cube seed
+  variance is very large (orig 8-48). Results/artifacts under seed43/seed44 dirs, pushed to HF.
   Agree improved on ant l2 (+12), ant l3 (+2), cube l3 (+6) and was slightly lower on fourroom l2 (-4),
   fourroom l3 (-4), cube l2 (-8). See `experiments/stride_training/NOTES.md` for thresholds and per-shard
   summaries. New results were kept `HUB=off` (not pushed).
