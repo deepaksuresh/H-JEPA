@@ -430,6 +430,14 @@ are added:
   11/16 clips. Excluding unstable clip 3: native3 0.1658/0.3836, 1k fixed6 0.1696/0.3808, 10k fixed6
   0.1643/0.4188, 10k agree 0.1579/0.4114 (ATE/skill mean). Data scaling yields a stable-clip fidelity
   gain; agree still trails fixed6, and 10k heads are underfit at 7 epochs.
+- 2026-12-30: DROID 10k 30-epoch continuation on Jean Zay A100 (job 622518, output
+  `seed42_10k_e30/`, cross-run cache reuse from the LIS 10k cache, commit 0662b78). Best cal_mse
+  improved (stride 3 0.06164/epoch16, stride 6 0.10969/epoch24) but held-out test MSE regressed
+  slightly (stride 3 0.03507 -> 0.03706, stride 6 0.07015 -> 0.07316). Follow-up calibration/eval job
+  64136: robust rel q70 threshold 1.8013 (acceptance 0.645, spread 2.505, no warnings); curated-16
+  fixed6 ATE/skill mean/weighted median 0.1948/0.4249/0.4849 (epoch7 0.1551/0.4295/0.4433), agree
+  0.2039/0.3842/0.4138 (epoch7 0.1645/0.3883/0.4196), agree selecting stride 6 on 12/16 (stride 3 on
+  ep 1,3,8,11). More epochs do not improve trajectory fidelity; epoch-7 10k heads remain preferred.
 - 2026-12-25 (later): offline probe of the level below as agreement reference (stage 1', "Probe"). Stride
   heads can now train at strides off the level's steps (3), and the agreement planner compares such a
   stride with the level below; the stride configs round the clip length up. Next batch for Ricardo: fixed
