@@ -86,6 +86,11 @@ def _clip_suffixes(clips_path):
     return {_droid_suffix(row['episode_path']) for row in rows}
 
 
+def _csv_suffixes(csv_path):
+    with open(csv_path) as f:
+        return {_droid_suffix(line.split()[0]) for line in f if line.strip()}
+
+
 def _droid_reader(csv_path, cfg, frames, exclude_suffixes=None, skip_missing=False):
     """DROIDClipReader over a CSV manifest, with curated eval episodes (and missing dirs) removed."""
     from droid_data import DROIDClipReader
@@ -248,11 +253,14 @@ def train_models(models,train,cal,args,out,device,strides=STRIDES):
         opt=torch.optim.AdamW(model.parameters(),lr=args.lr,weight_decay=.001)
         best=float('inf')
         for epoch in range(args.epochs):
-            model.train(); losses=[]
-            for z,a,y in dl:
+            model.train(); losses=[]; t0=time.perf_counter(); n_batches=len(dl)
+            for bi,(z,a,y) in enumerate(dl):
                 opt.zero_grad(set_to_none=True); loss=mse(model(z.to(device),a.to(device)),y.to(device)).mean()
                 if not torch.isfinite(loss): raise FloatingPointError('Nonfinite loss')
                 loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(),1.); opt.step(); losses.append(float(loss.detach()))
+                if (bi+1)%250==0 or bi+1==n_batches:
+                    elapsed=time.perf_counter()-t0; pct=100*(bi+1)/n_batches; eta=elapsed*(n_batches-bi-1)/(bi+1)
+                    print(f'  stride={k} epoch={epoch+1}/{args.epochs} batch={bi+1}/{n_batches} ({pct:.1f}%) batch_mse={float(loss.detach()):.4f} elapsed={elapsed:.1f}s eta={eta:.1f}s',flush=True)
             model.eval(); vals=[]
             with torch.no_grad():
                 for z,a,y in vl: vals.extend(mse(model(z.to(device),a.to(device)),y.to(device)).cpu().tolist())
@@ -337,7 +345,7 @@ def evaluate(models,test,thresholds,horizons,args,out,device,costs,probe,strides
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--checkpoint',required=True,type=Path); p.add_argument('--home',type=Path,default=os.environ.get('HJEPA_HOME')); p.add_argument('--out',required=True,type=Path); p.add_argument('--config',type=Path); p.add_argument('--seed',type=int,default=42); p.add_argument('--split-seed',type=int,default=2026); p.add_argument('--device',default='cuda' if torch.cuda.is_available() else 'cpu'); p.add_argument('--train-episodes',type=int,default=1000); p.add_argument('--val-episodes',type=int,default=100); p.add_argument('--epochs',type=int,default=7); p.add_argument('--batch-size',type=int,default=128); p.add_argument('--lr',type=float,default=5e-5); p.add_argument('--encode-batch',type=int,default=64); p.add_argument('--horizons',type=int,nargs='+',default=[8,16,32]); p.add_argument('--windows-per-episode',type=int,default=2); p.add_argument('--random-reps',type=int,default=3); p.add_argument('--threshold-count',type=int,default=9); p.add_argument('--reuse-cache',action='store_true'); p.add_argument('--level',type=int,default=2,help='upper level to train the stride predictors on'); p.add_argument('--strides',type=int,nargs='+',default=None,help='strides to train (default: 1 2 4 8 for FourRoom, 3 6 for DROID)'); p.add_argument('--train-file',type=Path,help='default: HOME/fourroom_tp35_d1.h5 or DROID train CSV'); p.add_argument('--val-file',type=Path,help='default: HOME/fourroom_tp35_d1_val.h5 or DROID val CSV'); p.add_argument('--curated-clips',type=Path,help='DROID curated eval clip manifest to exclude from train/val'); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--checkpoint',required=True,type=Path); p.add_argument('--home',type=Path,default=os.environ.get('HJEPA_HOME')); p.add_argument('--out',required=True,type=Path); p.add_argument('--config',type=Path); p.add_argument('--seed',type=int,default=42); p.add_argument('--split-seed',type=int,default=2026); p.add_argument('--device',default='cuda' if torch.cuda.is_available() else 'cpu'); p.add_argument('--train-episodes',type=int,default=1000); p.add_argument('--val-episodes',type=int,default=100); p.add_argument('--epochs',type=int,default=7); p.add_argument('--batch-size',type=int,default=128); p.add_argument('--lr',type=float,default=5e-5); p.add_argument('--encode-batch',type=int,default=64); p.add_argument('--horizons',type=int,nargs='+',default=[8,16,32]); p.add_argument('--windows-per-episode',type=int,default=2); p.add_argument('--random-reps',type=int,default=3); p.add_argument('--threshold-count',type=int,default=9); p.add_argument('--reuse-cache',action='store_true'); p.add_argument('--cache-from',type=Path,help='embeddings.pt file or run dir with cache/embeddings.pt to reuse (provenance must match except git commit)'); p.add_argument('--level',type=int,default=2,help='upper level to train the stride predictors on'); p.add_argument('--strides',type=int,nargs='+',default=None,help='strides to train (default: 1 2 4 8 for FourRoom, 3 6 for DROID)'); p.add_argument('--train-file',type=Path,help='default: HOME/fourroom_tp35_d1.h5 or DROID train CSV'); p.add_argument('--val-file',type=Path,help='default: HOME/fourroom_tp35_d1_val.h5 or DROID val CSV'); p.add_argument('--curated-clips',type=Path,help='DROID curated eval clip manifest to exclude from train/val'); args=p.parse_args()
     if args.train_episodes<0: p.error('train-episodes must be nonnegative; 0 means all eligible')
     if args.home is None: p.error('--home or HJEPA_HOME required')
     if min(args.epochs,args.batch_size,args.encode_batch,args.val_episodes,args.windows_per_episode,args.random_reps,args.threshold_count)<1 or args.batch_size<2 or args.val_episodes<4: p.error('invalid training/evaluation sizes')
@@ -364,9 +372,11 @@ def main():
     device=torch.device(args.device); seed_all(args.seed); out=args.out
     for d in ('checkpoints','results','figures','cache'): (out/d).mkdir(parents=True,exist_ok=True)
     normalizer_path=args.checkpoint.parent/'normalizer.pt'
+    checkpoint_sha=sha256(args.checkpoint); normalizer_sha=sha256(normalizer_path); config_sha=sha256(cfg_path)
     cover=1
     for n in range(2,L): cover*=int(cfg[f'level{n}'].stride)
     droid_provenance=None; train_reader=val_reader=None; frames=None; excluded_train=excluded_val=[]; missing_train=missing_val=[]
+    cached_pre=None; early_reuse_path=None
     if is_droid:
         train_path=args.train_file or args.home/'droid'/cfg.data.dataset.get('name','droid_paths_minus16_256p.csv')
         val_path=args.val_file or args.home/'droid'/cfg.data.dataset.get('val_name','droid_val_indist_256p.csv')
@@ -374,14 +384,38 @@ def main():
         if not clips_path.exists(): raise FileNotFoundError(f'DROID curated eval clip manifest not found: {clips_path}')
         exclude_suffixes=_clip_suffixes(clips_path)
         frames=max(37,max(args.horizons)+1)
-        train_reader,train_excluded,train_missing=_droid_reader(train_path,cfg,frames,exclude_suffixes,skip_missing=True)
-        val_reader,val_excluded,val_missing=_droid_reader(val_path,cfg,frames,exclude_suffixes,skip_missing=True)
-        excluded_train,excluded_val=train_excluded,val_excluded; missing_train,missing_val=train_missing,val_missing
-        train_ids=select_episodes(np.full(len(train_reader),frames),args.train_episodes,args.split_seed,1)
-        val_ids=select_episodes(np.full(len(val_reader),frames),args.val_episodes,args.split_seed+1,min(args.horizons)+1)
-        if len(val_ids)<4: raise ValueError('Not enough validation episodes')
-        cut=len(val_ids)//2; cal_ids,test_ids=val_ids[:cut],val_ids[cut:]
-        droid_provenance=dict(train_csv=str(train_path.resolve()),val_csv=str(val_path.resolve()),curated_clips=str(clips_path.resolve()),frames=frames,excluded_train=sorted(excluded_train),excluded_val=sorted(excluded_val),missing_train=len(missing_train),missing_val=len(missing_val))
+        src_cache=args.cache_from/'cache'/'embeddings.pt' if args.cache_from and args.cache_from.is_dir() else args.cache_from
+        if args.reuse_cache and src_cache and src_cache.exists():
+            # Reuse an exact embeddings cache across run directories/hosts without reopening raw
+            # episodes. Immutable provenance (model/config hashes, manifests, split, curated
+            # exclusions, stride/frame settings) is checked; paths, mtime and git commit are not.
+            cached_pre=read_cache(src_cache); cm=cached_pre['meta']; cd=cm.get('droid') or {}
+            if cm.get('checkpoint_sha256')!=checkpoint_sha or cm.get('normalizer_sha256')!=normalizer_sha or cm.get('config_sha256')!=config_sha:
+                raise ValueError('Cache checkpoint/normalizer/config provenance mismatch')
+            if cm.get('frameskip')!=frameskip or cm.get('strides')!=list(strides):
+                raise ValueError('Cache frameskip/strides provenance mismatch')
+            if cd.get('frames')!=frames or train_path.stat().st_size!=cm.get('train_stat',[None])[0] or val_path.stat().st_size!=cm.get('val_stat',[None])[0]:
+                raise ValueError('Cache DROID manifest/frame provenance mismatch')
+            if cd.get('excluded_train')!=sorted(_csv_suffixes(train_path)&exclude_suffixes) or cd.get('excluded_val')!=sorted(_csv_suffixes(val_path)&exclude_suffixes):
+                raise ValueError('Cache DROID curated-exclusion provenance mismatch')
+            train_ids=np.asarray(cm['train_ids'],dtype=int)
+            cal_ids=np.asarray(cm['cal_ids'],dtype=int); test_ids=np.asarray(cm['test_ids'],dtype=int)
+            if (args.train_episodes>0 and len(train_ids)!=args.train_episodes) or len(cal_ids)+len(test_ids)!=args.val_episodes or len(train_ids)!=len(cached_pre['train']) or len(cal_ids)!=len(cached_pre['cal']) or len(test_ids)!=len(cached_pre['test']):
+                raise ValueError('Cache episode counts do not match requested split')
+            excluded_train=sorted(cd['excluded_train']); excluded_val=sorted(cd['excluded_val'])
+            missing_train=cd.get('missing_train'); missing_val=cd.get('missing_val')
+            droid_provenance=dict(train_csv=str(train_path.resolve()),val_csv=str(val_path.resolve()),curated_clips=str(clips_path.resolve()),frames=frames,excluded_train=excluded_train,excluded_val=excluded_val,missing_train=missing_train,missing_val=missing_val)
+            early_reuse_path=src_cache.resolve()
+            print(f'Reusing DROID embeddings cache from {src_cache} without reading raw episodes',flush=True)
+        else:
+            train_reader,train_excluded,train_missing=_droid_reader(train_path,cfg,frames,exclude_suffixes,skip_missing=True)
+            val_reader,val_excluded,val_missing=_droid_reader(val_path,cfg,frames,exclude_suffixes,skip_missing=True)
+            excluded_train,excluded_val=train_excluded,val_excluded; missing_train,missing_val=train_missing,val_missing
+            train_ids=select_episodes(np.full(len(train_reader),frames),args.train_episodes,args.split_seed,1)
+            val_ids=select_episodes(np.full(len(val_reader),frames),args.val_episodes,args.split_seed+1,min(args.horizons)+1)
+            if len(val_ids)<4: raise ValueError('Not enough validation episodes')
+            cut=len(val_ids)//2; cal_ids,test_ids=val_ids[:cut],val_ids[cut:]
+            droid_provenance=dict(train_csv=str(train_path.resolve()),val_csv=str(val_path.resolve()),curated_clips=str(clips_path.resolve()),frames=frames,excluded_train=sorted(excluded_train),excluded_val=sorted(excluded_val),missing_train=len(missing_train),missing_val=len(missing_val))
     else:
         train_path=args.train_file or args.home/'fourroom_tp35_d1.h5'; val_path=args.val_file or args.home/'fourroom_tp35_d1_val.h5'
         import h5py,hdf5plugin
@@ -391,7 +425,7 @@ def main():
         if len(val_ids)<4: raise ValueError('Not enough validation episodes')
         # Split by episode, not by overlapping windows; fixed before looking at errors.
         cut=len(val_ids)//2; cal_ids,test_ids=val_ids[:cut],val_ids[cut:]
-    meta=dict(checkpoint=str(args.checkpoint.resolve()),checkpoint_sha256=sha256(args.checkpoint),normalizer_sha256=sha256(normalizer_path),config_sha256=sha256(cfg_path),train_file=str(train_path.resolve()),val_file=str(val_path.resolve()),train_stat=[train_path.stat().st_size,train_path.stat().st_mtime_ns],val_stat=[val_path.stat().st_size,val_path.stat().st_mtime_ns],train_ids=train_ids.tolist(),cal_ids=cal_ids.tolist(),test_ids=test_ids.tolist(),frameskip=frameskip)
+    meta=dict(checkpoint=str(args.checkpoint.resolve()),checkpoint_sha256=checkpoint_sha,normalizer_sha256=normalizer_sha,config_sha256=config_sha,train_file=str(train_path.resolve()),val_file=str(val_path.resolve()),train_stat=[train_path.stat().st_size,train_path.stat().st_mtime_ns],val_stat=[val_path.stat().st_size,val_path.stat().st_mtime_ns],train_ids=train_ids.tolist(),cal_ids=cal_ids.tolist(),test_ids=test_ids.tolist(),frameskip=frameskip)
     if L!=2: meta['level']=L   # level 2 keeps the original provenance, so existing caches stay valid
     if droid_provenance is not None:
         meta['droid']=droid_provenance; meta['strides']=list(strides)
@@ -401,10 +435,23 @@ def main():
     except Exception: commit='unknown'
     meta['commit']=commit
     cache_path=out/'cache'/'embeddings.pt'
-    if args.reuse_cache and cache_path.exists():
-        cached=read_cache(cache_path)
-        if cached['meta']!=meta: raise ValueError('Cache provenance mismatch; remove cache or use new output directory')
+    src_cache=args.cache_from/'cache'/'embeddings.pt' if args.cache_from and args.cache_from.is_dir() else args.cache_from
+    reuse_path=src_cache if src_cache and src_cache.exists() else cache_path
+    if args.reuse_cache and reuse_path.exists():
+        cached=cached_pre if early_reuse_path==reuse_path.resolve() else read_cache(reuse_path)
+        if early_reuse_path is not None:
+            # Paths, file mtimes and git commit differ across run dirs/hosts; compare immutable
+            # provenance only (already checked before reader bypass; re-check assembled fields).
+            keys=('checkpoint_sha256','normalizer_sha256','config_sha256','train_ids','cal_ids','test_ids','frameskip','strides')
+            if any(meta.get(k)!=cached['meta'].get(k) for k in keys) or any(meta['droid'].get(k)!=cached['meta']['droid'].get(k) for k in ('frames','excluded_train','excluded_val')):
+                raise ValueError('Cache provenance mismatch')
+        # A docs-only commit changes the recorded hash without touching the cached tensors.
+        elif {k:v for k,v in cached['meta'].items() if k!='commit'}!={k:v for k,v in meta.items() if k!='commit'}:
+            raise ValueError('Cache provenance mismatch; remove cache or use new output directory')
         train,cal,test=(cached[k] for k in ('train','cal','test'))
+        if reuse_path.resolve()!=cache_path.resolve():
+            atomic_save(dict(meta=meta,train=train,cal=cal,test=test),cache_path)
+            print(f'Reused embeddings cache from {reuse_path} (git commit ignored)' if early_reuse_path is None else f'Reused embeddings cache from {reuse_path}',flush=True)
     else:
         wm=torch.load(args.checkpoint,map_location=device,weights_only=False).eval().requires_grad_(False)
         normalizer=torch.load(normalizer_path,map_location='cpu',weights_only=False)
