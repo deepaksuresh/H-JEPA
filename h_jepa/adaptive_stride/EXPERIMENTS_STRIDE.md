@@ -399,6 +399,27 @@ are added:
   Agree improved on ant l2 (+12), ant l3 (+2), cube l3 (+6) and was slightly lower on fourroom l2 (-4),
   fourroom l3 (-4), cube l2 (-8). See `experiments/stride_training/NOTES.md` for thresholds and per-shard
   summaries. New results were kept `HUB=off` (not pushed).
+- 2026-12-29: AntMaze s3 seeds 43/44 completed (jobs 63093, 63133, 63323, 63324; all thresholds meta
+  valid, relative/robust, no warnings). Ant l3 s43/s44 finished training via 20h chunk continuations
+  (499412/499413 + 538921/538922), transferred/pushed and evaluated. Per-seed (orig / fixed3 / rec /
+  agree): ant l2 s43 38/36/30/42, s44 38/50/40/40; ant l3 s43 70/78/72/74, s44 74/70/72/66.
+  Three-seed means now complete: ant l2 38.7/44.0/36.7/42.0; ant l3 72.0/76.0/74.7/73.3. Across the
+  six s3 model means fixed3 is ahead of agree on 4/6 (fourroom l2 90.0 vs 84.0, cube l2 20.7 vs 14.7,
+  ant l2 44.0 vs 42.0, ant l3 76.0 vs 73.3) and agree leads only marginally on fourroom l3 and cube l3;
+  fixed3 beats orig on fourroom l2, ant l2 and ant l3 but trails on fourroom l3 and both Cube depths.
+- 2026-12-29: DROID adaptive-stride pilot completed (frozen released H-JEPA L2 checkpoint, 256p, 16
+  curated waypoint clips, 36-step open-loop trajectory-fidelity objective). Post-hoc heads stride 3/6
+  trained on held-out 1000 train episodes (best cal_mse 0.09921/0.14771 at epoch 2, job 63550);
+  calibration record run on 31 held-out val cal_ids gave relative robust q70 threshold 1.5653
+  (acceptance 0.677, spread 1.98, no warnings, job 63580). Curated-16 clip eval (ATE xyz / Frechet
+  skill mean / weighted median): JZ baseline plan_seed1 0.1584/0.3809/0.4196; native3 wrapper
+  0.1718/0.3622/0.4196; fixed6 0.1656/0.3767/0.4293; agree 0.1713/0.3606/0.4330. Native3 planned
+  actions match JZ baseline on 14/16 clips (<=3e-5; most <1e-6), clip 3 diverges from GPU/PyTorch
+  numerical drift; excluding clip 3 all variants are within ~0.004 ATE and ~0.003 skill mean, so the
+  pilot validates the pipeline and agreement selection (stride 6 on 10/16, stride 3 on 6/16) rather
+  than establishing a fidelity gain. Level-2 planning time per clip: native3 13.3 s, fixed6 3.6 s,
+  agree 16.9 s; level1 (~63-65 s) dominates. Details and commands in
+  `experiments/droid_adaptive_stride/README.md`.
 - 2026-12-25 (later): offline probe of the level below as agreement reference (stage 1', "Probe"). Stride
   heads can now train at strides off the level's steps (3), and the agreement planner compares such a
   stride with the level below; the stride configs round the clip length up. Next batch for Ricardo: fixed

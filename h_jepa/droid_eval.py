@@ -110,10 +110,11 @@ def img_transform(img_size: int) -> transforms.Compose:
 
 
 def plan_clip(solver, tf, obs: dict, action_dim: int, eval_budget: int) -> np.ndarray:
+    device = next(solver.level_models[0].parameters()).device
     info = {
-        "pixels": tf(obs["visual"][0])[None, None].cuda(),  # [1, 1, C, H, W]
-        "goal": tf(obs["visual"][-1])[None, None].cuda(),  # [1, 1, C, H, W]
-        "action": torch.zeros(1, 1, action_dim, device="cuda"),
+        "pixels": tf(obs["visual"][0])[None, None].to(device),  # [1, 1, C, H, W]
+        "goal": tf(obs["visual"][-1])[None, None].to(device),  # [1, 1, C, H, W]
+        "action": torch.zeros(1, 1, action_dim, device=device),
     }
     return solver(info, steps_taken=0, eval_budget=eval_budget)["actions"][0].cpu().numpy()  # [K, A], normalized
 

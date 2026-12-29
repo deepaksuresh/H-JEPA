@@ -114,6 +114,51 @@ def action_queue(model, level, action_encoder, k, h5_path, normalizer, frameskip
     return action_encoder(w[:, None])[:, 0].float()                              # [n, latent action dim]
 
 
+def _droid_action_queue(model, level, action_encoder, k, csv_path, normalizer, n=4000, seed=0, fps=5):
+    """DROID action queue from trajectory states at 5fps (no video decoding), analogous to action_queue()."""
+    import numpy as np
+    from droid_data import poses_to_diffs
+    from stable_worldmodel.data.utils import get_cache_dir
+    root = get_cache_dir() / 'droid'
+    path = Path(csv_path)
+    if not path.is_absolute():
+        path = root / path
+    with open(path) as f:
+        samples = [str(root / line.split()[0]) for line in f if line.strip()]
+    run = _experiment1()
+    dev = next(action_encoder.parameters()).device
+    mean = torch.as_tensor(normalizer['stats']['action']['mean']).float().reshape(1, -1)
+    std = torch.as_tensor(normalizer['stats']['action']['std']).float().reshape(1, -1)
+    cover = run.level_cover(model, level); l1 = model.get_level(1)
+    rng = np.random.default_rng(seed); wins = []
+    for ep in rng.permutation(len(samples)):
+        p = Path(samples[int(ep)])
+        if not p.is_dir():
+            continue
+        npz_path = p / 'trajectory.npz'
+        if not npz_path.exists():
+            continue
+        with np.load(npz_path) as tr:
+            states = np.concatenate([tr['cartesian_position'], tr['gripper_position'][:, None]], axis=1)
+        # DROIDClipReader decodes videos tagged at 60 fps at 5 fps: every 3rd state index.
+        idx = np.arange(0, len(states), 3)
+        if len(idx) < 2:
+            continue
+        raw = torch.from_numpy(poses_to_diffs(states[idx])).float()
+        raw = torch.nan_to_num((raw - mean) / std, nan=0., posinf=0., neginf=0.)
+        with torch.no_grad():
+            tok = run.action_tokens(model, level, l1.action_embed(raw.to(dev)[None])[0].float()).detach().cpu()
+        m = len(tok) - (k - 1) * cover
+        if m <= 0:
+            continue
+        for st in rng.choice(m, min(40, m), replace=False):
+            wins.append(tok[st:st + k * cover:cover])
+        if len(wins) >= n:
+            break
+    w = torch.stack(wins[:n]).to(dev)                                           # [n, k, A]
+    return action_encoder(w[:, None])[:, 0].float().detach()                    # [n, latent action dim]
+
+
 def load_stride_heads(train_cfg, model, level, heads_dir, strides, device, seed):
     """The stride predictors of `level` by stride: the checkpoint's own stride heads (heads_dir = 'model',
     trained with the model by level.stride_heads) or Experiment 1's predictor_k*.pt in heads_dir."""
@@ -121,7 +166,7 @@ def load_stride_heads(train_cfg, model, level, heads_dir, strides, device, seed)
         heads = {int(k): sp for k, sp in getattr(model.get_level(level), 'stride_heads', {}).items() if int(k) in strides}
         assert heads, f'the checkpoint has no level-{level} stride heads for strides {strides}'
         return heads
-    made = _experiment1().make_models(train_cfg, device, seed, level)
+    made = _experiment1().make_models(train_cfg, device, seed, level, strides=strides)
     heads = {}
     for k in strides:
         path = Path(heads_dir) / f'predictor_k{k}.pt'
@@ -136,7 +181,9 @@ def load_stride_heads(train_cfg, model, level, heads_dir, strides, device, seed)
 def build_stride_levels(cfg, model, level, heads_dir, strides, device):
     """One JEPA per stride for `level`: the backbone's encoder of that level with the stride predictor
     (predictor, action encoder and action embedding) for that stride, plus its action queue. With the
-    checkpoint's own heads, the level's own predictor also plans at its trained stride."""
+    checkpoint's own heads, the level's own predictor also plans at its trained stride.
+    stride.native_strides lists strides that must use the checkpoint's own predictor instead of a
+    trained predictor_k*.pt from heads_dir (e.g. DROID native stride 3 plus a post-hoc stride 6)."""
     from omegaconf import OmegaConf
     from models.jepa import JEPA
     st = cfg.stride
@@ -145,17 +192,39 @@ def build_stride_levels(cfg, model, level, heads_dir, strides, device):
         OmegaConf.register_new_resolver('eval', eval)                            # trusted local config only
     train_cfg = OmegaConf.load(st.get('config') or ckpt_dir / 'config.yaml')
     normalizer = torch.load(ckpt_dir / 'normalizer.pt', map_location='cpu', weights_only=False)
-    h5 = Path(st.get('train_h5') or Path(str(cfg.cache_dir)) / f'{train_cfg.data.dataset.name}.h5')
+    is_droid = str(train_cfg.data.dataset.get('type', '')) == 'droid'
+    h5 = None if is_droid else Path(st.get('train_h5') or Path(str(cfg.cache_dir)) / f'{train_cfg.data.dataset.name}.h5')
     frameskip = int(train_cfg.data.dataset.level1.frameskip)
     native = model.get_level(level)
+    native_stride = int(native.temporal_stride)
+    native_strides = {int(k) for k in st.get('native_strides', [])}
     levels = {}
-    if str(heads_dir) == 'model' and int(native.temporal_stride) in strides:
-        levels[int(native.temporal_stride)] = native
-    for k, sp in load_stride_heads(train_cfg, model, level, heads_dir, strides, device, int(st.get('head_seed', cfg.seed))).items():
+    if str(heads_dir) == 'model' and native_stride in strides:
+        levels[native_stride] = native
+    if str(heads_dir) != 'model' and native_stride in strides and native_stride in native_strides:
+        levels[native_stride] = native
+        native_strides = {native_stride}
+    head_strides = [k for k in strides if k not in levels]
+    if str(heads_dir) == 'model':
+        loaded = load_stride_heads(train_cfg, model, level, heads_dir, strides, device, int(st.get('head_seed', cfg.seed)))
+    elif head_strides:
+        loaded = load_stride_heads(train_cfg, model, level, heads_dir, head_strides, device, int(st.get('head_seed', cfg.seed)))
+    else:
+        loaded = {}
+    if is_droid and str(heads_dir) != 'model' and native_stride in strides and native_stride not in loaded and native_stride not in levels:
+        levels[native_stride] = native
+    for k, sp in loaded.items():
+        if k in levels:
+            continue
         jepa = JEPA(encoder=native.encoder, predictor=sp.predictor, action_embed=sp.action_embed, action_encoder=sp.action_encoder,
                     level=level, action_queue_size=4000, temporal_stride=k, temporal_window_size=1, target_length=2)
         jepa = jepa.to(device).eval().requires_grad_(False)
-        jepa.latent_action_queue = action_queue(model, level, jepa.action_encoder, k, h5, normalizer, frameskip)
+        if is_droid:
+            csv_path = st.get('train_csv') or train_cfg.data.dataset.get('name', 'droid_paths_minus16_256p.csv')
+            jepa.latent_action_queue = _droid_action_queue(model, level, jepa.action_encoder, k, csv_path, normalizer, n=4000,
+                                                           seed=int(st.get('queue_seed', 0)), fps=int(train_cfg.data.dataset.fps))
+        else:
+            jepa.latent_action_queue = action_queue(model, level, jepa.action_encoder, k, h5, normalizer, frameskip)
         jepa.planning_context = 1
         q = jepa.latent_action_queue
         print(f'[stride] level {level} k={k}: predictor loaded, action queue {tuple(q.shape)} std {[round(v, 3) for v in q.std(0).tolist()]}', flush=True)
@@ -434,3 +503,169 @@ class MultiStrideSolver(HierarchicalSolver):
         info1['goal_step'] = steps.to(device)
         res1 = self.level_solvers[1].solve(info_dict=info1, planning_horizon=int(steps.max()), steps_taken=steps_taken, eval_budget=eval_budget)
         return {'actions': res1['actions']}
+
+class DroidOpenLoopMultiStrideSolver(HierarchicalSolver):
+    """Open-loop DROID planner with multiple upper-level strides.
+
+    Each candidate stride k plans the full 36-step window as 36 // k level-2 hops toward the goal.
+    One plan is selected by stride.mode (fixed / agree / record); its 36 // k subgoals and latent
+    actions become the level-1 plan's targets, and the level-2 stride-k JEPA encodes level-1's
+    predicted states when scoring those subgoals. The native stride-3 path mirrors
+    HierarchicalSolver.solve exactly (same info dicts, horizons, anchoring and solver call order).
+    """
+
+    def __init__(self, level_solvers, level_models, *, level_strides, mode, fixed, thresholds, log_dir=None, metric='raw'):
+        super().__init__(level_solvers=level_solvers, level_models=level_models)
+        if len(level_models) != 2:
+            raise ValueError('DROID open-loop stride solver supports exactly 2 levels')
+        if mode not in ('fixed', 'agree', 'record'):
+            raise ValueError(f"stride.mode must be fixed, agree or record; got {mode!r}")
+        if metric not in ('raw', 'relative'):
+            raise ValueError(f"stride.metric must be 'raw' or 'relative'; got {metric!r}")
+        self.mode, self.fixed, self.thresholds = mode, dict(fixed), dict(thresholds)
+        self.level_strides, self.metric = dict(level_strides), metric
+        self.n_levels = 2
+        self.log_path = None
+        if log_dir:
+            Path(log_dir).mkdir(parents=True, exist_ok=True)
+            self.log_path = Path(log_dir) / f'stride_log_{os.getpid()}.jsonl'
+
+    def _log(self, **row):
+        if self.log_path is not None:
+            with open(self.log_path, 'a') as f:
+                f.write(json.dumps(row) + '\n')
+
+    def _hops(self, k):
+        h1 = int(self._level_plan_config(1).horizon)
+        if k < 1 or h1 % k:
+            raise ValueError(f'level-1 horizon {h1} must be a positive multiple of stride {k}')
+        return h1 // k
+
+    def configure(self, *, action_space, n_envs, config):
+        from dataclasses import replace
+        self._n_envs, self._config = n_envs, config
+        self._action_dim = int(np.prod(action_space.shape[1:]))
+        self.level_solvers[1].configure(action_space=action_space, n_envs=n_envs,
+                                        config=self._level_plan_config(1), level=1)
+        for k in self.level_strides[2]:
+            hops = self._hops(k)
+            level_cfg = replace(self._level_plan_config(2), horizon=hops, num_subgoals=hops)
+            self.level_solvers[KEY * 2 + k].configure(action_space=action_space, n_envs=n_envs,
+                                                      config=level_cfg, level=2)
+
+    def _plan_stride(self, k, target, info_dict, obs, steps_taken, eval_budget):
+        hops = self._hops(k)
+        cfg = self._level_plan_config(2)
+        info = dict(info_dict)
+        info['embed_0'] = obs['embed_2']
+        info['action_cost_weight'] = cfg.action_cost_weight
+        info['goal_embed_0'] = target
+        info['goal_embed_0_level'] = 2
+        info['goal_embed_0_in_upper_space'] = False
+        info['dense_upper_goal_projection'] = False
+        solver = self.level_solvers[KEY * 2 + k]
+        with torch.enable_grad():
+            return solver.solve(info_dict=info, planning_horizon=hops, steps_taken=steps_taken,
+                                eval_budget=eval_budget)
+
+    def solve(self, info_dict, steps_taken, eval_budget):
+        obs = self._encode_all_levels(info_dict=info_dict, key='pixels')
+        goal = self._encode_all_levels(info_dict=info_dict, key='goal')
+        h1 = int(self._level_plan_config(1).horizon)
+        target = goal['embed_2']
+        n = target.shape[0]
+        all_strides = list(self.level_strides[2])
+        low = min(all_strides)
+        if self.mode == 'fixed':
+            fixed = self.fixed.get(2, low)
+            candidates = [max([k for k in all_strides if k <= fixed] or [low])]
+        else:
+            candidates = all_strides
+        results = {}
+        for k in candidates:
+            results[k] = self._plan_stride(k, target, info_dict, obs, steps_taken, eval_budget)
+        plans = {k: results[k]['predictions']['predicted_embed_0'] for k in candidates}
+        units = torch.full((n,), h1, dtype=torch.long)
+        hops = {k: torch.full((n,), self._hops(k), dtype=torch.long) for k in candidates}
+        row = dict(call=0, steps_taken=steps_taken, lookahead=h1, levels={})
+        if self.mode == 'fixed':
+            chosen = torch.full((n,), candidates[0], dtype=torch.long)
+            dis, rel = {}, {}
+        else:
+            chosen, dis, rel = choose(plans, hops, units, self.mode, self.fixed.get(2, low),
+                                      self.thresholds.get(2, {}), metric=self.metric, return_relative=True)
+            row['levels']['2'] = dict(
+                chosen=chosen.tolist(), units=units.tolist(),
+                disagreement={str(k): [x if np.isfinite(x) else None for x in v.tolist()] for k, v in dis.items()},
+                relative_disagreement={str(k): [x if np.isfinite(x) else None for x in v.tolist()] for k, v in rel.items()},
+            )
+        self._log(**row)
+        if len(set(chosen.tolist())) != 1:
+            raise ValueError('DROID open-loop solver requires the same chosen stride across environments')
+        k = int(chosen[0].item())
+        res = results[k]
+        pred = res['predictions']['predicted_embed_0']
+        actions = res['actions']
+        h2 = self._hops(k)
+        next_goal = pred[:, 1:1 + h2].clone()
+        next_action = actions[:, :h2].clone()
+        if next_goal.shape[1] != h2 or next_action.shape[1] != h2:
+            raise ValueError(f'Expected {h2} subgoals, got {next_goal.shape[1]} states and {next_action.shape[1]} actions')
+        next_goal[:, -1] = goal['embed_2'].squeeze(1).to(next_goal.device)
+        jepas = {k2: self.level_solvers[KEY * 2 + k2].model.model for k2 in all_strides}
+        self.level_solvers[1].model.upper_models = [jepas[k]]
+        cfg1 = self._level_plan_config(1)
+        info1 = dict(info_dict)
+        info1['embed_0'] = obs['embed_1']
+        info1['action_cost_weight'] = cfg1.action_cost_weight
+        info1['goal_embed_0'] = next_goal
+        info1['goal_action'] = next_action
+        info1['goal_embed_0_in_upper_space'] = True
+        with torch.enable_grad():
+            res1 = self.level_solvers[1].solve(info_dict=info1, planning_horizon=h1,
+                                               steps_taken=steps_taken, eval_budget=eval_budget)
+        return {'actions': res1['actions']}
+
+
+def build_droid_multi_stride_solver(cfg, model):
+    from omegaconf import DictConfig
+    st = cfg.stride
+    if model.num_levels != 2:
+        raise ValueError('DROID open-loop stride solver supports exactly 2 levels')
+    level_models = [model.get_level(1), model.get_level(2)]
+    device = next(model.parameters()).device
+    strides = sorted(int(k) for k in st.get('strides', [3, 6]))
+    mode = str(st.mode)
+    as_level = lambda key: int(str(key).replace('level', ''))
+    heads = st.get('heads')
+    if heads is None or st.get('native', False):
+        heads = {}
+    elif isinstance(heads, str):
+        heads = {2: heads}
+    else:
+        heads = {as_level(k): str(v) for k, v in heads.items()}
+    native = level_models[1]
+    jepas = (build_stride_levels(cfg, model, 2, heads[2], strides, device)
+             if 2 in heads else {int(native.temporal_stride): native})
+    level_strides = {2: sorted(int(k) for k in jepas)}
+    if mode == 'fixed':
+        fixed_k = int(st.get('fixed', 3))
+        if not any(k <= fixed_k for k in level_strides[2]):
+            raise ValueError(f'stride.fixed={fixed_k} has no fitting stride in {level_strides[2]}')
+    level1_cost = LevelCostModel(model=level_models[0], upper_models=[jepas.get(int(native.temporal_stride), native)])
+    solvers = {1: hydra.utils.instantiate(cfg.solver.solvers.level1, model=level1_cost)}
+    for k in level_strides[2]:
+        cost = LevelCostModel(model=jepas[k], upper_models=[])
+        solvers[KEY * 2 + k] = hydra.utils.instantiate(cfg.solver.solvers.level2, model=cost)
+    thresholds = {}
+    if mode == 'agree':
+        raw = json.loads(Path(st.thresholds).read_text()) if isinstance(st.thresholds, str) else dict(st.thresholds)
+        thresholds = {as_level(lv): {int(k): float(v) for k, v in dict(d).items()} for lv, d in raw.items()}
+    fixed = st.get('fixed', 3)
+    fixed = {as_level(k): int(v) for k, v in fixed.items()} if isinstance(fixed, (dict, DictConfig)) else {2: int(fixed)}
+    metric = str(st.get('metric', 'raw'))
+    print(f'[stride] DROID open-loop mode {mode}; strides {level_strides}; fixed {fixed if mode == "fixed" else "-"}; '
+          f'metric {metric}; thresholds {thresholds or "-"}', flush=True)
+    return DroidOpenLoopMultiStrideSolver(solvers, level_models, level_strides=level_strides, mode=mode,
+                                          fixed=fixed, thresholds=thresholds, log_dir=st.get('log'), metric=metric)
+

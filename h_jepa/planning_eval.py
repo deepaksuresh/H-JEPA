@@ -250,6 +250,9 @@ def apply_predictor_context(cfg: DictConfig, model) -> dict[int, int]:
 def build_solver(cfg: DictConfig, model):
     if _is_hierarchical_solver(cfg):
         if cfg.get("stride") is not None:  # multi-stride upper level (adaptive_stride/stride_solver.py)
+            if cfg.get("clips") is not None:  # DROID offline open-loop clip evaluation
+                from adaptive_stride.stride_solver import build_droid_multi_stride_solver
+                return build_droid_multi_stride_solver(cfg, model)
             from adaptive_stride.stride_solver import build_multi_stride_solver
             return build_multi_stride_solver(cfg, model)
         return build_hierarchical_solver(cfg, model)

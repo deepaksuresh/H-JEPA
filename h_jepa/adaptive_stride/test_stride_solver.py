@@ -293,3 +293,126 @@ class SuccessByBudget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DroidOpenLoop(unittest.TestCase):
+    """DROID open-loop multi-stride solver: full-window top plans, subgoal handoff, native stride 3."""
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class Cfg:
+        horizon: int
+        num_subgoals: int = 1
+        action_cost_weight: float = 0.0
+
+    class L2:
+        def __init__(self, k, offset=0.0, d=4):
+            self.k, self.offset, self.calls, self.configured = k, offset, [], None
+            self.d = torch.arange(1, d + 1, dtype=torch.float32)
+            self.model = type("M", (), {"model": type("J", (), {"temporal_stride": k})()})()
+            self.torch_gen = torch.Generator().manual_seed(k)
+
+        def configure(self, *, action_space, n_envs, config, level=1):
+            self.configured = (config.horizon, config.num_subgoals, level)
+
+        def solve(self, info_dict, planning_horizon, steps_taken, eval_budget):
+            self.calls.append(planning_horizon)
+            start = info_dict["embed_0"][:, 0]
+            j = torch.arange(planning_horizon + 1, dtype=torch.float32)[None, :, None]
+            pred = start[:, None] + j * self.k * self.d[None, None]
+            if pred.shape[1] > 1:
+                pred[:, 1] = pred[:, 1] + self.offset
+            n = pred.shape[0]
+            actions = torch.arange(1, planning_horizon + 1, dtype=torch.float32)[None, :, None].expand(n, -1, 2).clone()
+            actions = actions + self.k
+            return {"predictions": {"predicted_embed_0": pred}, "actions": actions}
+
+    class L1:
+        def __init__(self, upper):
+            self.model = type("M", (), {})()
+            self.model.upper_models = [upper]
+            self.solve_records, self.configured, self.received = [], None, None
+            self.torch_gen = torch.Generator().manual_seed(99)
+
+        def configure(self, *, action_space, n_envs, config, level=1):
+            self.configured = (config.horizon, level)
+
+        def solve(self, info_dict, planning_horizon, steps_taken, eval_budget):
+            self.received, self.planning_horizon = info_dict, planning_horizon
+            n = info_dict["embed_0"].shape[0]
+            return {"actions": torch.full((n, planning_horizon, 2), 5.0)}
+
+    def make(self, mode="fixed", fixed=3, thresholds=None, log_dir=None, offsets=None, h1=36):
+        from adaptive_stride.stride_solver import DroidOpenLoopMultiStrideSolver, KEY
+        offsets = offsets or {}
+        jepas = {3: self.L2(3, offsets.get(3, 0.0)), 6: self.L2(6, offsets.get(6, 0.0))}
+        l2solvers = {KEY * 2 + k: v for k, v in jepas.items()}
+        l1 = self.L1(jepas[3].model.model)
+        solvers = {1: l1, **l2solvers}
+        s = DroidOpenLoopMultiStrideSolver(solvers, [object(), object()], level_strides={2: [3, 6]},
+                                           mode=mode, fixed={2: fixed}, thresholds=thresholds or {},
+                                           log_dir=log_dir, metric="relative")
+        s._config = type("C", (), {"level1": self.Cfg(h1), "level2": self.Cfg(12, 12)})
+        obs = {"embed_1": torch.zeros(1, 1, 4), "embed_2": torch.zeros(1, 1, 4)}
+        goal = {"embed_1": torch.ones(1, 1, 4), "embed_2": torch.full((1, 1, 4), 7.0)}
+        s._encode_all_levels = lambda info_dict, key: obs if key == "pixels" else goal
+        return s, jepas, l1, obs, goal
+
+    def test_native_stride3_matches_baseline_targets(self):
+        s, jepas, l1, obs, goal = self.make(fixed=3)
+        out = s.solve({"pixels": torch.zeros(1, 1, 3, 2, 2)}, 0, 36)
+        self.assertEqual(jepas[3].calls, [12]); self.assertEqual(jepas[6].calls, [])
+        self.assertEqual(l1.planning_horizon, 36)
+        self.assertIs(l1.model.upper_models[0], jepas[3].model.model)
+        pred = jepas[3].solve({"embed_0": obs["embed_2"]}, 12, 0, 36)["predictions"]["predicted_embed_0"]
+        self.assertTrue(torch.equal(l1.received["goal_embed_0"][:, :11], pred[:, 1:12]))
+        self.assertTrue(torch.equal(l1.received["goal_embed_0"][:, -1], goal["embed_2"][:, 0]))
+        self.assertEqual(tuple(l1.received["goal_action"].shape), (1, 12, 2))
+        self.assertTrue(torch.equal(l1.received["goal_action"], jepas[3].solve({"embed_0": obs["embed_2"]}, 12, 0, 36)["actions"]))
+        self.assertTrue(l1.received["goal_embed_0_in_upper_space"])
+        self.assertNotIn("goal_embed_0_level", l1.received)
+        self.assertEqual(tuple(out["actions"].shape), (1, 36, 2))
+
+    def test_fixed6_subgoals_and_upper_encoder(self):
+        s, jepas, l1, obs, goal = self.make(fixed=6)
+        s.solve({"pixels": torch.zeros(1, 1, 3, 2, 2)}, 0, 36)
+        self.assertEqual(jepas[3].calls, []); self.assertEqual(jepas[6].calls, [6])
+        self.assertIs(l1.model.upper_models[0], jepas[6].model.model)
+        self.assertEqual(tuple(l1.received["goal_embed_0"].shape), (1, 6, 4))
+        self.assertEqual(tuple(l1.received["goal_action"].shape), (1, 6, 2))
+        self.assertTrue(torch.equal(l1.received["goal_embed_0"][:, -1], goal["embed_2"][:, 0]))
+
+    def test_record_logs_and_executes_shortest(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            s, jepas, l1, obs, goal = self.make(mode="record", log_dir=td)
+            s.solve({"pixels": torch.zeros(1, 1, 3, 2, 2)}, 0, 36)
+            self.assertEqual(jepas[3].calls, [12]); self.assertEqual(jepas[6].calls, [6])
+            self.assertIs(l1.model.upper_models[0], jepas[3].model.model)
+            files = list(__import__("pathlib").Path(td).glob("stride_log_*.jsonl"))
+            self.assertEqual(len(files), 1)
+            row = json.loads(files[0].read_text().strip())
+            rec = row["levels"]["2"]
+            self.assertEqual(rec["chosen"], [3])
+            self.assertAlmostEqual(rec["relative_disagreement"]["6"][0], 0.0)
+            self.assertAlmostEqual(rec["disagreement"]["6"][0], 0.0)
+
+    def test_agree_threshold_selects_stride6_or_falls_back(self):
+        s, jepas, l1, obs, goal = self.make(mode="agree", thresholds={2: {6: 1e-4}}, offsets={6: 0.5})
+        s.solve({"pixels": torch.zeros(1, 1, 3, 2, 2)}, 0, 36)
+        self.assertIs(l1.model.upper_models[0], jepas[3].model.model)
+        s, jepas, l1, obs, goal = self.make(mode="agree", thresholds={2: {6: 1e6}}, offsets={6: 0.5})
+        s.solve({"pixels": torch.zeros(1, 1, 3, 2, 2)}, 0, 36)
+        self.assertIs(l1.model.upper_models[0], jepas[6].model.model)
+        self.assertEqual(tuple(l1.received["goal_embed_0"].shape), (1, 6, 4))
+
+    def test_configure_sets_horizons_per_stride(self):
+        s, jepas, l1, obs, goal = self.make()
+        s.configure(action_space=type("S", (), {"shape": (1, 7)}), n_envs=1, config=s._config)
+        self.assertEqual(jepas[3].configured, (12, 12, 2)); self.assertEqual(jepas[6].configured, (6, 6, 2))
+        self.assertEqual(l1.configured, (36, 1))
+
+    def test_non_divisible_horizon_rejected(self):
+        s, jepas, l1, obs, goal = self.make(h1=37)
+        with self.assertRaisesRegex(ValueError, "positive multiple"):
+            s.solve({"pixels": torch.zeros(1, 1, 3, 2, 2)}, 0, 36)
