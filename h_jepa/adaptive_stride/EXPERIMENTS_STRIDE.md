@@ -420,6 +420,16 @@ are added:
   than establishing a fidelity gain. Level-2 planning time per clip: native3 13.3 s, fixed6 3.6 s,
   agree 16.9 s; level1 (~63-65 s) dominates. Details and commands in
   `experiments/droid_adaptive_stride/README.md`.
+- 2026-12-29 (later): DROID data-scaling smoke 1k -> 10k training episodes on seed1 checkpoint
+  (job 63846, isolated seed42_10k output). Test per-transition latent MSE on held-out 31 episodes:
+  stride 3 0.06334 -> 0.03507 (-45%), stride 6 0.11075 -> 0.07015 (-37%); cal curves still improving
+  at epoch 7 (cal_mse 0.0669/0.1150 vs 0.0992/0.1477 at 1k), no overfit yet. Recalibrated agreement
+  threshold 1.6316 (median rel disagreement 1.040, acceptance 0.710, spread 2.32, no warnings, job
+  63849). Curated-16 eval: fixed6 ATE 0.1551 m / skill mean 0.4295 / weighted median 0.4433 (1k:
+  0.1656/0.3767/0.4293); agree 0.1645/0.3883/0.4196 (1k: 0.1713/0.3606/0.4330), choosing stride 6 on
+  11/16 clips. Excluding unstable clip 3: native3 0.1658/0.3836, 1k fixed6 0.1696/0.3808, 10k fixed6
+  0.1643/0.4188, 10k agree 0.1579/0.4114 (ATE/skill mean). Data scaling yields a stable-clip fidelity
+  gain; agree still trails fixed6, and 10k heads are underfit at 7 epochs.
 - 2026-12-25 (later): offline probe of the level below as agreement reference (stage 1', "Probe"). Stride
   heads can now train at strides off the level's steps (3), and the agreement planner compares such a
   stride with the level below; the stride configs round the clip length up. Next batch for Ricardo: fixed
