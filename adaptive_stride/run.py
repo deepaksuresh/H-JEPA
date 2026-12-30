@@ -11,6 +11,7 @@ import argparse, csv, hashlib, json, math, os, random, subprocess, sys, time
 from pathlib import Path
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 from core import STRIDES, mse, rollout
 
@@ -250,12 +251,13 @@ def train_models(models,train,cal,args,out,device,strides=STRIDES):
         dl=DataLoader(ds,batch_size=args.batch_size,shuffle=True,drop_last=True,generator=torch.Generator().manual_seed(args.seed))
         if len(dl)==0: raise ValueError('Increase training data or decrease batch size')
         vl=DataLoader(vs,batch_size=args.batch_size,shuffle=False)
-        opt=torch.optim.AdamW(model.parameters(),lr=args.lr,weight_decay=.001)
-        best=float('inf')
+        opt=torch.optim.AdamW(model.parameters(),lr=args.lr,weight_decay=args.weight_decay)
+        best=float('inf'); stale=0
         for epoch in range(args.epochs):
             model.train(); losses=[]; t0=time.perf_counter(); n_batches=len(dl)
             for bi,(z,a,y) in enumerate(dl):
-                opt.zero_grad(set_to_none=True); loss=mse(model(z.to(device),a.to(device)),y.to(device)).mean()
+                zdrop=F.dropout(z, p=float(args.dropout), training=True) if args.dropout>0 else z
+                opt.zero_grad(set_to_none=True); loss=mse(model(zdrop.to(device),a.to(device)),y.to(device)).mean()
                 if not torch.isfinite(loss): raise FloatingPointError('Nonfinite loss')
                 loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(),1.); opt.step(); losses.append(float(loss.detach()))
                 if (bi+1)%250==0 or bi+1==n_batches:
@@ -265,7 +267,13 @@ def train_models(models,train,cal,args,out,device,strides=STRIDES):
             with torch.no_grad():
                 for z,a,y in vl: vals.extend(mse(model(z.to(device),a.to(device)),y.to(device)).cpu().tolist())
             val=float(np.mean(vals)); row=dict(stride=k,epoch=epoch+1,train_mse=float(np.mean(losses)),cal_mse=val); logs.append(row); print(row,flush=True)
-            if val<best: best=val; atomic_save(model.state_dict(),out/'checkpoints'/f'predictor_k{k}.pt')
+            if val<best-args.min_delta:
+                best=val; stale=0; atomic_save(model.state_dict(),out/'checkpoints'/f'predictor_k{k}.pt')
+            else:
+                stale+=1
+                if args.patience>0 and stale>=args.patience:
+                    print(f'  stride={k} early stop at epoch {epoch+1}/{args.epochs} (best cal_mse={best:.6f}, patience={args.patience})',flush=True)
+                    break
         model.load_state_dict(torch.load(out/'checkpoints'/f'predictor_k{k}.pt',map_location=device,weights_only=True)); model.eval()
     save_csv(out/'results'/'training.csv',logs)
 
@@ -345,10 +353,11 @@ def evaluate(models,test,thresholds,horizons,args,out,device,costs,probe,strides
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--checkpoint',required=True,type=Path); p.add_argument('--home',type=Path,default=os.environ.get('HJEPA_HOME')); p.add_argument('--out',required=True,type=Path); p.add_argument('--config',type=Path); p.add_argument('--seed',type=int,default=42); p.add_argument('--split-seed',type=int,default=2026); p.add_argument('--device',default='cuda' if torch.cuda.is_available() else 'cpu'); p.add_argument('--train-episodes',type=int,default=1000); p.add_argument('--val-episodes',type=int,default=100); p.add_argument('--epochs',type=int,default=7); p.add_argument('--batch-size',type=int,default=128); p.add_argument('--lr',type=float,default=5e-5); p.add_argument('--encode-batch',type=int,default=64); p.add_argument('--horizons',type=int,nargs='+',default=[8,16,32]); p.add_argument('--windows-per-episode',type=int,default=2); p.add_argument('--random-reps',type=int,default=3); p.add_argument('--threshold-count',type=int,default=9); p.add_argument('--reuse-cache',action='store_true'); p.add_argument('--cache-from',type=Path,help='embeddings.pt file or run dir with cache/embeddings.pt to reuse (provenance must match except git commit)'); p.add_argument('--level',type=int,default=2,help='upper level to train the stride predictors on'); p.add_argument('--strides',type=int,nargs='+',default=None,help='strides to train (default: 1 2 4 8 for FourRoom, 3 6 for DROID)'); p.add_argument('--train-file',type=Path,help='default: HOME/fourroom_tp35_d1.h5 or DROID train CSV'); p.add_argument('--val-file',type=Path,help='default: HOME/fourroom_tp35_d1_val.h5 or DROID val CSV'); p.add_argument('--curated-clips',type=Path,help='DROID curated eval clip manifest to exclude from train/val'); args=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--checkpoint',required=True,type=Path); p.add_argument('--home',type=Path,default=os.environ.get('HJEPA_HOME')); p.add_argument('--out',required=True,type=Path); p.add_argument('--config',type=Path); p.add_argument('--seed',type=int,default=42); p.add_argument('--split-seed',type=int,default=2026); p.add_argument('--device',default='cuda' if torch.cuda.is_available() else 'cpu'); p.add_argument('--train-episodes',type=int,default=1000); p.add_argument('--val-episodes',type=int,default=100); p.add_argument('--epochs',type=int,default=7); p.add_argument('--batch-size',type=int,default=128); p.add_argument('--lr',type=float,default=5e-5); p.add_argument('--weight-decay',type=float,default=.001); p.add_argument('--dropout',type=float,default=0.); p.add_argument('--patience',type=int,default=0); p.add_argument('--min-delta',type=float,default=0.); p.add_argument('--encode-batch',type=int,default=64); p.add_argument('--horizons',type=int,nargs='+',default=[8,16,32]); p.add_argument('--windows-per-episode',type=int,default=2); p.add_argument('--random-reps',type=int,default=3); p.add_argument('--threshold-count',type=int,default=9); p.add_argument('--reuse-cache',action='store_true'); p.add_argument('--cache-from',type=Path,help='embeddings.pt file or run dir with cache/embeddings.pt to reuse (provenance must match except git commit)'); p.add_argument('--level',type=int,default=2,help='upper level to train the stride predictors on'); p.add_argument('--strides',type=int,nargs='+',default=None,help='strides to train (default: 1 2 4 8 for FourRoom, 3 6 for DROID)'); p.add_argument('--train-file',type=Path,help='default: HOME/fourroom_tp35_d1.h5 or DROID train CSV'); p.add_argument('--val-file',type=Path,help='default: HOME/fourroom_tp35_d1_val.h5 or DROID val CSV'); p.add_argument('--curated-clips',type=Path,help='DROID curated eval clip manifest to exclude from train/val'); p.add_argument('--exclude-val-from-train',action='store_true',help='also exclude DROID val-manifest episodes from train selection (clean held-out val split)'); args=p.parse_args()
     if args.train_episodes<0: p.error('train-episodes must be nonnegative; 0 means all eligible')
     if args.home is None: p.error('--home or HJEPA_HOME required')
     if min(args.epochs,args.batch_size,args.encode_batch,args.val_episodes,args.windows_per_episode,args.random_reps,args.threshold_count)<1 or args.batch_size<2 or args.val_episodes<4: p.error('invalid training/evaluation sizes')
+    if args.weight_decay<0 or not 0<=args.dropout<1 or args.patience<0 or args.min_delta<0: p.error('invalid regularization/early-stopping settings')
     # Native checkpoint classes use imports relative to h_jepa/.
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
     import stable_worldmodel  # noqa
@@ -383,6 +392,7 @@ def main():
         clips_path=args.curated_clips or Path(__file__).resolve().parents[1]/'h_jepa'/'droid_assets'/'droid_clips_waypoint_curated16v2_5fps_gw36.json'
         if not clips_path.exists(): raise FileNotFoundError(f'DROID curated eval clip manifest not found: {clips_path}')
         exclude_suffixes=_clip_suffixes(clips_path)
+        val_keep_suffixes=_csv_suffixes(val_path)-exclude_suffixes
         frames=max(37,max(args.horizons)+1)
         src_cache=args.cache_from/'cache'/'embeddings.pt' if args.cache_from and args.cache_from.is_dir() else args.cache_from
         if args.reuse_cache and src_cache and src_cache.exists():
@@ -398,6 +408,11 @@ def main():
                 raise ValueError('Cache DROID manifest/frame provenance mismatch')
             if cd.get('excluded_train')!=sorted(_csv_suffixes(train_path)&exclude_suffixes) or cd.get('excluded_val')!=sorted(_csv_suffixes(val_path)&exclude_suffixes):
                 raise ValueError('Cache DROID curated-exclusion provenance mismatch')
+            if args.exclude_val_from_train:
+                if cd.get('val_excluded_from_train')!=sorted(_csv_suffixes(train_path)&val_keep_suffixes):
+                    raise ValueError('Cache DROID val-exclusion provenance mismatch')
+            elif 'val_excluded_from_train' in cd:
+                raise ValueError('Cache DROID was built with val excluded from train; pass --exclude-val-from-train')
             train_ids=np.asarray(cm['train_ids'],dtype=int)
             cal_ids=np.asarray(cm['cal_ids'],dtype=int); test_ids=np.asarray(cm['test_ids'],dtype=int)
             if (args.train_episodes>0 and len(train_ids)!=args.train_episodes) or len(cal_ids)+len(test_ids)!=args.val_episodes or len(train_ids)!=len(cached_pre['train']) or len(cal_ids)!=len(cached_pre['cal']) or len(test_ids)!=len(cached_pre['test']):
@@ -405,17 +420,23 @@ def main():
             excluded_train=sorted(cd['excluded_train']); excluded_val=sorted(cd['excluded_val'])
             missing_train=cd.get('missing_train'); missing_val=cd.get('missing_val')
             droid_provenance=dict(train_csv=str(train_path.resolve()),val_csv=str(val_path.resolve()),curated_clips=str(clips_path.resolve()),frames=frames,excluded_train=excluded_train,excluded_val=excluded_val,missing_train=missing_train,missing_val=missing_val)
+            if args.exclude_val_from_train:
+                droid_provenance['val_excluded_from_train']=sorted(_csv_suffixes(train_path)&val_keep_suffixes)
             early_reuse_path=src_cache.resolve()
             print(f'Reusing DROID embeddings cache from {src_cache} without reading raw episodes',flush=True)
         else:
-            train_reader,train_excluded,train_missing=_droid_reader(train_path,cfg,frames,exclude_suffixes,skip_missing=True)
+            val_excl=sorted(_csv_suffixes(train_path)&val_keep_suffixes) if args.exclude_val_from_train else None
+            train_excl_suffixes=exclude_suffixes|set(val_excl) if args.exclude_val_from_train else exclude_suffixes
+            train_reader,train_excluded,train_missing=_droid_reader(train_path,cfg,frames,train_excl_suffixes,skip_missing=True)
             val_reader,val_excluded,val_missing=_droid_reader(val_path,cfg,frames,exclude_suffixes,skip_missing=True)
-            excluded_train,excluded_val=train_excluded,val_excluded; missing_train,missing_val=train_missing,val_missing
+            excluded_train=sorted(_csv_suffixes(train_path)&exclude_suffixes); excluded_val=val_excluded; missing_train,missing_val=train_missing,val_missing
             train_ids=select_episodes(np.full(len(train_reader),frames),args.train_episodes,args.split_seed,1)
             val_ids=select_episodes(np.full(len(val_reader),frames),args.val_episodes,args.split_seed+1,min(args.horizons)+1)
             if len(val_ids)<4: raise ValueError('Not enough validation episodes')
             cut=len(val_ids)//2; cal_ids,test_ids=val_ids[:cut],val_ids[cut:]
-            droid_provenance=dict(train_csv=str(train_path.resolve()),val_csv=str(val_path.resolve()),curated_clips=str(clips_path.resolve()),frames=frames,excluded_train=sorted(excluded_train),excluded_val=sorted(excluded_val),missing_train=len(missing_train),missing_val=len(missing_val))
+            droid_provenance=dict(train_csv=str(train_path.resolve()),val_csv=str(val_path.resolve()),curated_clips=str(clips_path.resolve()),frames=frames,excluded_train=excluded_train,excluded_val=sorted(excluded_val),missing_train=len(missing_train),missing_val=len(missing_val))
+            if args.exclude_val_from_train:
+                droid_provenance['val_excluded_from_train']=val_excl
     else:
         train_path=args.train_file or args.home/'fourroom_tp35_d1.h5'; val_path=args.val_file or args.home/'fourroom_tp35_d1_val.h5'
         import h5py,hdf5plugin
@@ -443,7 +464,8 @@ def main():
             # Paths, file mtimes and git commit differ across run dirs/hosts; compare immutable
             # provenance only (already checked before reader bypass; re-check assembled fields).
             keys=('checkpoint_sha256','normalizer_sha256','config_sha256','train_ids','cal_ids','test_ids','frameskip','strides')
-            if any(meta.get(k)!=cached['meta'].get(k) for k in keys) or any(meta['droid'].get(k)!=cached['meta']['droid'].get(k) for k in ('frames','excluded_train','excluded_val')):
+            dkeys=('frames','excluded_train','excluded_val')+(('val_excluded_from_train',) if args.exclude_val_from_train else ())
+            if any(meta.get(k)!=cached['meta'].get(k) for k in keys) or any(meta['droid'].get(k)!=cached['meta']['droid'].get(k) for k in dkeys):
                 raise ValueError('Cache provenance mismatch')
         # A docs-only commit changes the recorded hash without touching the cached tensors.
         elif {k:v for k,v in cached['meta'].items() if k!='commit'}!={k:v for k,v in meta.items() if k!='commit'}:
