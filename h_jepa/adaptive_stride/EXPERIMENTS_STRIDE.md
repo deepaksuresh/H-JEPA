@@ -438,6 +438,26 @@ are added:
   fixed6 ATE/skill mean/weighted median 0.1948/0.4249/0.4849 (epoch7 0.1551/0.4295/0.4433), agree
   0.2039/0.3842/0.4138 (epoch7 0.1645/0.3883/0.4196), agree selecting stride 6 on 12/16 (stride 3 on
   ep 1,3,8,11). More epochs do not improve trajectory fidelity; epoch-7 10k heads remain preferred.
+- 2026-12-31: DROID clean split, regularization/early-stop sweep, 25k diverse data, and expanded
+  heldout31 multi-seed eval. Found old 10k train included 8 val episodes (4 heldout31 test episodes;
+  curated16 unaffected). Added `--exclude-val-from-train` (3941a45) and refreshed clean caches:
+  clean10k (job 64694, `seed42_10k_clean/`), clean25k (job 64695, `seed42_25k_clean/`), reg variants
+  (jobs 64696–64700, clean10k cache). Held-out 31 test MSE: clean10k 0.03407/0.06711 (old leaky
+  0.03507/0.07015); wd 0.01 unchanged, wd 0.1 0.03411/0.06721, dropout 0.1 0.04899/0.08196, early-stop
+  es30 (stopped ep15/ep12, best cal 0.06297/0.11128) 0.03411/0.06665; clean25k 0.03070/0.05803
+  (paired deltas -0.00337+/-0.00036 and -0.00909+/-0.00092). Regularization/early stopping do not
+  help; 25k diverse data is a clear offline win.
+  Expanded heldout31 manifest (31 clips, built from val test_ids) evaluated over planner seeds 1–3
+  (`droid_expanded_cal.sbatch`, `droid_expanded_eval.sbatch`, `summarize_expanded_eval.py`, a3292ba).
+  Robust relative q70 thresholds clean10k 1.0593 (acceptance 0.613), clean25k 2.2155 (0.645), no
+  warnings. Heldout31 ATE/skill mean/weighted median (mean+/-std across 3 seeds): clean10k fixed6
+  0.1347+/-0.0060 / 0.3993+/-0.0074 / 0.4913+/-0.0258; clean10k agree 0.1375+/-0.0017 / 0.3714+/-0.0076
+  / 0.4908+/-0.0241; clean25k fixed6 0.1334+/-0.0040 / 0.4071+/-0.0114 / 0.4924+/-0.0266; clean25k agree
+  0.1377+/-0.0019 / 0.3794+/-0.0093 / 0.4601+/-0.0315. Curated16 seed1 continuity: clean10k fixed6
+  0.1904/0.4106/0.4494, agree 0.1875/0.3930/0.4176; clean25k fixed6 0.1634/0.4202/0.4474, agree
+  0.1564/0.4340/0.4792 (old10k reference 0.1551/0.4295/0.4433 and 0.1645/0.3883/0.4196). Planner-seed
+  std small; 25k gives modest heldout31 skill gain (+0.008, paired +/-0.009) after large offline gain;
+  fixed6 still beats agree by ~0.028 mean skill on heldout31. All 1k/10k/e30 artifacts preserved.
 - 2026-12-25 (later): offline probe of the level below as agreement reference (stage 1', "Probe"). Stride
   heads can now train at strides off the level's steps (3), and the agreement planner compares such a
   stride with the level below; the stride configs round the clip length up. Next batch for Ricardo: fixed
